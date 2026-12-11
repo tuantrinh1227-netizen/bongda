@@ -3,7 +3,7 @@ from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
-CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES=set(); TEAMS=set(); LIMIT=80; REMAINING=None
+CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES=set(); TEAMS=set(); LIMIT=80; REMAINING=None; HEALTH={'verified':False,'season':2024,'checks':{}}
 RULES={'leagues':{'id','season'},'fixtures':{'league','season','round','date','id','team','last','next','live','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
@@ -11,7 +11,7 @@ class Handler(SimpleHTTPRequestHandler):
  def do_GET(self):
   global REMAINING
   u=urllib.parse.urlsplit(self.path)
-  if u.path=='/api/status':return self.reply({'configured':bool(KEY),'mode':'event-replay','dailyProcessLimit':LIMIT})
+  if u.path=='/api/status':return self.reply({'configured':bool(KEY),'mode':'event-replay','dailyProcessLimit':LIMIT,'dataHealth':HEALTH})
   if not u.path.startswith('/api/'):
    if u.path not in ('/','/index.html'):return self.reply({'error':'Not found'},404)
    return super().do_GET()
@@ -55,10 +55,26 @@ class Handler(SimpleHTTPRequestHandler):
        FIXTURES.add(str(f['fixture']['id']));TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
     if ep=='teams' and params.get('league')=='39' and not obj.get('errors'):
      TEAMS.update(str(t['team']['id']) for t in obj.get('response',[]))
+    print('API result '+ep+' results='+str(obj.get('results',0))+' errors='+str(bool(obj.get('errors'))),flush=True)
     if not obj.get('errors'):
      if len(CACHE)>500:CACHE.clear()
      CACHE[cachekey]=(now,obj)
     else:CACHE[cachekey]=(now,{'errors':obj.get('errors'),'response':[]})
     return self.reply(obj)
    except Exception:return self.reply({'error':'Không kết nối được nhà cung cấp API'},502)
-if __name__=='__main__':ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8080'))),Handler).serve_forever()
+def verify_data(port):
+ if not KEY:return
+ for endpoint in ('fixtures','standings','teams'):
+  query='league=39&season=2024'+('&timezone=Asia%2FHo_Chi_Minh' if endpoint=='fixtures' else '')
+  try:
+   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+endpoint+'?'+query,timeout=25) as res: data=json.load(res)
+   count=len(data.get('response') or [])
+   HEALTH['checks'][endpoint]={'results':count,'ok':count>0 and not bool(data.get('errors'))}
+  except Exception:HEALTH['checks'][endpoint]={'results':0,'ok':False}
+ HEALTH['verified']=all(HEALTH['checks'].get(k,{}).get('ok') for k in ('fixtures','standings','teams'))
+ print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
+if __name__=='__main__':
+ port=int(os.getenv('PORT','8080'))
+ server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
+ threading.Thread(target=verify_data,args=(port,),daemon=True).start()
+ server.serve_forever()
