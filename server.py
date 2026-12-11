@@ -1,17 +1,22 @@
 import os,json,time,urllib.request,urllib.parse,threading,re,collections
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from pathlib import Path
+from datetime import datetime,date,timezone,timedelta
+VN=timezone(timedelta(hours=7))
+def today_vn():return datetime.now(VN).date()
+def current_season():
+ d=today_vn();return d.year if d.month>=7 else d.year-1
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
-CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES=set(); TEAMS=set(); LIMIT=80; REMAINING=None; HEALTH={'verified':False,'season':2024,'checks':{}}
-RULES={'leagues':{'id','season'},'fixtures':{'league','season','round','date','id','team','last','next','live','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
+CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=80; REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
+RULES={'leagues':{'id','season'},'fixtures':{'league','season','id','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
   global REMAINING
   u=urllib.parse.urlsplit(self.path)
-  if u.path=='/api/status':return self.reply({'configured':bool(KEY),'mode':'event-replay','dailyProcessLimit':LIMIT,'dataHealth':HEALTH})
+  if u.path=='/api/status':return self.reply({'configured':bool(KEY),'mode':'event-replay','dailyProcessLimit':LIMIT,'dataHealth':HEALTH,'today':today_vn().isoformat(),'season':current_season()})
   if not u.path.startswith('/api/'):
    if u.path not in ('/','/index.html'):return self.reply({'error':'Not found'},404)
    return super().do_GET()
@@ -23,7 +28,7 @@ class Handler(SimpleHTTPRequestHandler):
    elif k=='h2h':
     if not re.fullmatch(r'\d{1,7}-\d{1,7}',v):return self.reply({'error':'Tham số không hợp lệ'},400)
    elif not re.fullmatch(r'\d{1,9}',v):return self.reply({'error':'Tham số không hợp lệ'},400)
-  if 'season' in params and not 2010<=int(params['season'])<=2026:return self.reply({'error':'Mùa giải không hợp lệ'},400)
+  if 'season' in params and int(params['season'])!=current_season():return self.reply({'error':'Chỉ gọi API mùa giải hiện tại'},400)
   if 'last' in params and not 1<=int(params['last'])<=10:return self.reply({'error':'Giới hạn đối đầu'},400)
   if 'page' in params and not 1<=int(params['page'])<=20:return self.reply({'error':'Giới hạn phân trang'},400)
   if allowed is None or set(params)-allowed:return self.reply({'error':'Endpoint hoặc tham số không hợp lệ'},400)
@@ -31,10 +36,14 @@ class Handler(SimpleHTTPRequestHandler):
   if not KEY:return self.reply({'error':'Chưa cấu hình API key'},503)
   if 'league' not in params and not any(k in params for k in ('fixture','team','id')):return self.reply({'error':'Thiếu mã trận hoặc CLB'},400)
   fid=params.get('fixture') or (params.get('id') if ep=='fixtures' else None)
-  if fid and fid not in FIXTURES:return self.reply({'error':'Hãy mở lịch Ngoại hạng Anh trước'},400)
+  if fid and (fid not in FIXTURES or FIXTURES[fid]<today_vn()):return self.reply({'error':'Chỉ hỗ trợ trận từ hôm nay trở đi'},400)
   if params.get('team') and params['team'] not in TEAMS:return self.reply({'error':'CLB không nằm trong dữ liệu đã tải'},400)
   if 'h2h' in params and not set(params['h2h'].split('-')).issubset(TEAMS):return self.reply({'error':'CLB không hợp lệ'},400)
-  cachekey=(ep,tuple(sorted(params.items())));now=time.time();ttl=60 if ep=='fixtures' and 'id' in params else 300 if ep.startswith('fixtures/') else 21600
+  if ep=='fixtures/headtohead':return self.reply({'response':[],'results':0,'note':'Không tải trận quá khứ'},200)
+  if ep=='fixtures' and 'id' not in params:
+   if params.get('league')!='39' or params.get('season')!=str(current_season()):return self.reply({'error':'Chỉ tải lịch EPL mùa hiện tại'},400)
+   params['from']=today_vn().isoformat();params['to']=date(current_season()+1,6,30).isoformat();params['timezone']='Asia/Ho_Chi_Minh'
+  cachekey=(ep,tuple(sorted(params.items())));now=time.time();ttl=60 if ep=='fixtures' and 'id' in params else 300 if ep=='fixtures' or ep.startswith('fixtures/') else 21600
   with LOCK:
    cached=CACHE.get(cachekey)
    if cached and now-cached[0]<ttl:return self.reply(cached[1])
@@ -52,7 +61,9 @@ class Handler(SimpleHTTPRequestHandler):
     if ep=='fixtures' and not obj.get('errors'):
      for f in obj.get('response',[]):
       if f.get('league',{}).get('id')==39:
-       FIXTURES.add(str(f['fixture']['id']));TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
+       kickoff=datetime.fromisoformat(f['fixture']['date'].replace('Z','+00:00')).astimezone(VN).date()
+       if kickoff>=today_vn():FIXTURES[str(f['fixture']['id'])]=kickoff;TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
+     obj['response']=[f for f in obj.get('response',[]) if FIXTURES.get(str(f.get('fixture',{}).get('id')),date.min)>=today_vn()];obj['results']=len(obj['response'])
     if ep=='teams' and params.get('league')=='39' and not obj.get('errors'):
      TEAMS.update(str(t['team']['id']) for t in obj.get('response',[]))
     print('API result '+ep+' results='+str(obj.get('results',0))+' errors='+str(bool(obj.get('errors'))),flush=True)
@@ -65,11 +76,11 @@ class Handler(SimpleHTTPRequestHandler):
 def verify_data(port):
  if not KEY:return
  for endpoint in ('fixtures','standings','teams'):
-  query='league=39&season=2024'+('&timezone=Asia%2FHo_Chi_Minh' if endpoint=='fixtures' else '')
+  query='league=39&season='+str(current_season())+('&timezone=Asia%2FHo_Chi_Minh' if endpoint=='fixtures' else '')
   try:
    with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+endpoint+'?'+query,timeout=25) as res: data=json.load(res)
    count=len(data.get('response') or [])
-   HEALTH['checks'][endpoint]={'results':count,'ok':count>0 and not bool(data.get('errors'))}
+   HEALTH['checks'][endpoint]={'results':count,'ok':(count>0 or endpoint=='fixtures') and not bool(data.get('errors')) and not bool(data.get('error'))}
   except Exception:HEALTH['checks'][endpoint]={'results':0,'ok':False}
  HEALTH['verified']=all(HEALTH['checks'].get(k,{}).get('ok') for k in ('fixtures','standings','teams'))
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
