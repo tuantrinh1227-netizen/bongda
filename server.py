@@ -184,7 +184,8 @@ class Handler(SimpleHTTPRequestHandler):
      for f in obj.get('response',[]):
       if f.get('league',{}).get('id')==39 or test_match(f):
        kickoff=datetime.fromisoformat(f['fixture']['date'].replace('Z','+00:00')).astimezone(VN).date()
-       if str(f.get('league',{}).get('season'))==str(current_season()) and season_start()<=kickoff<=season_end():FIXTURES[str(f['fixture']['id'])]=kickoff
+       if str(f.get('league',{}).get('season'))==str(current_season()) and season_start()<=kickoff<=season_end():
+        FIXTURES[str(f['fixture']['id'])]=kickoff
         if f.get('league',{}).get('id')==39:TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
      obj['response']=[f for f in obj.get('response',[]) if season_start()<=FIXTURES.get(str(f.get('fixture',{}).get('id')),date.min)<=season_end() and (f.get('league',{}).get('id')==39 or (fid==TEST_FIXTURE and test_match(f)))];obj['results']=len(obj['response'])
     if ep=='teams' and params.get('league')=='39' and not obj.get('errors'):
