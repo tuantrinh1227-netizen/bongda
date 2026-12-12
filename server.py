@@ -43,8 +43,15 @@ def animation_schedule():
    with urllib.request.urlopen(req,timeout=15) as res: obj=json.load(res)
    rows=obj if isinstance(obj,list) else obj.get('data',obj.get('response'))
    if isinstance(rows,dict):rows=rows.get('matches',rows.get('list'))
-   if not isinstance(rows,list) or isinstance(obj,dict) and str(obj.get('code',200)) not in ('0','200','1'):
-    ANIM_CACHE.update(ok=False,reason='provider_rejected')
+   code=str(obj.get('code','missing')) if isinstance(obj,dict) else 'list'
+   message=str(obj.get('message','')) if isinstance(obj,dict) else ''
+   # Never log credentials or upstream URLs; classify only known error terms.
+   msg=message.lower()
+   category=('invalid_key' if re.search(r'invalid.{0,20}key|key.{0,20}invalid|key.{0,20}error|key.{0,20}incorrect',msg) else 'expired' if 'expir' in msg else 'permission' if any(x in msg for x in ('permission','subscribe','subscription','plan','unauthorized','not purchased','no access','not authorized','privilege')) else 'rate_limit' if any(x in msg for x in ('frequency','too frequent','rate limit','too many','interval')) else 'ip_restricted' if 'ip' in msg and ('white' in msg or 'restrict' in msg or 'forbid' in msg) else 'other')
+   safe_code=code if re.fullmatch(r'-?\d{1,8}',code) else 'unknown'
+   print('ISPORTS response code='+safe_code+' category='+category+' data_type='+type(rows).__name__,flush=True)
+   if not isinstance(rows,list) or isinstance(obj,dict) and code not in ('0','200','1','missing'):
+    ANIM_CACHE.update(ok=False,reason='provider_'+category+'_code_'+safe_code)
    else:
     rows=[r for r in rows if isinstance(r,dict) and is_epl(r) and re.fullmatch(r'\d{1,12}',str(r.get('matchId','')))]
     ANIM_CACHE.update(ok=True,rows=rows,reason='')
