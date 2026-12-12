@@ -38,7 +38,7 @@ def animation_schedule():
   if not ISPORTS_KEY:
    ANIM_CACHE.update(ok=False,reason='schedule_key_missing');return dict(ANIM_CACHE)
   try:
-   url='https://api-asia.isportsapi.com/sport/football/liveanimation/schedule?'+urllib.parse.urlencode({'api_key':ISPORTS_KEY})
+   url='https://api2.isportsapi.com/sport/football/liveanimation/schedule?'+urllib.parse.urlencode({'api_key':ISPORTS_KEY})
    req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'CHOSPORT/1.0'})
    with urllib.request.urlopen(req,timeout=15) as res: obj=json.load(res)
    rows=obj if isinstance(obj,list) else obj.get('data',obj.get('response'))
@@ -223,7 +223,8 @@ def verify_data(port):
     HEALTH['checks'][ep]={'fixture':sample_id,'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
    except Exception:HEALTH['checks'][ep]={'fixture':sample_id,'results':0,'ok':False}
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
- # Animation is requested only when opened; statistics startup stays independent.
+ # One independent iSports probe at startup; football statistics are already verified.
+ if ISPORTS_KEY:animation_schedule()
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
