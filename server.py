@@ -212,6 +212,16 @@ def verify_data(port):
    with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?league=39&season='+str(current_season()),timeout=25) as res: data=json.load(res)
    HEALTH['checks'][ep]={'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
   except Exception:HEALTH['checks'][ep]={'results':0,'ok':False}
+ with LOCK:
+  complete=[row for (ep,keys),(_,obj) in CACHE.items() if ep=='fixtures' for row in obj.get('response',[]) if row.get('fixture',{}).get('status',{}).get('short') in ('FT','AET','PEN')]
+ if complete:
+  sample=next((row for row in complete if str(row['fixture']['id'])=='1557515'),None) or max(complete,key=lambda row:row['fixture']['date'])
+  sample_id=str(sample['fixture']['id'])
+  for ep in ('fixtures/statistics','fixtures/events','fixtures/lineups','fixtures/players'):
+   try:
+    with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?fixture='+sample_id,timeout=25) as res:data=json.load(res)
+    HEALTH['checks'][ep]={'fixture':sample_id,'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
+   except Exception:HEALTH['checks'][ep]={'fixture':sample_id,'results':0,'ok':False}
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
  # Animation is requested only when opened; statistics startup stays independent.
 if __name__=='__main__':
