@@ -14,7 +14,7 @@ def error_kind(obj):
  return ['upstream_error'] if e else []
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
-CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=80; REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
+CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=max(100,min(7000,int(os.getenv('FOOTBALL_DAILY_LIMIT','2500')))); REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
 RULES={'leagues':{'id','season'},'fixtures':{'league','season','id','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
 
 # iSports schedule credentials are server-only; the separate Animation Access Key
@@ -159,12 +159,15 @@ class Handler(SimpleHTTPRequestHandler):
   if ep=='fixtures' and 'id' not in params:
    if params.get('league')!='39' or params.get('season')!=str(current_season()):return self.reply({'error':'Chỉ tải lịch EPL mùa hiện tại'},400)
    params['timezone']='Asia/Ho_Chi_Minh'
-  cachekey=(ep,tuple(sorted(params.items())));now=time.time();ttl=60 if ep=='fixtures' and 'id' in params else 300 if ep=='fixtures' or ep.startswith('fixtures/') else 21600
+  cachekey=(ep,tuple(sorted(params.items())));now=time.time();ttl=60 if ep=='fixtures' and 'id' in params else 120 if ep=='fixtures' else 90 if ep in ('fixtures/statistics','fixtures/events','fixtures/players') else 600 if ep=='fixtures/lineups' else 900 if ep in ('standings','odds','predictions','injuries') else 21600
+  if fid and ep.startswith('fixtures/'):
+   match=cached_fixture(fid)
+   if match and match.get('fixture',{}).get('status',{}).get('short') in ('FT','AET','PEN'):ttl=21600
   with LOCK:
    cached=CACHE.get(cachekey)
-   if cached and now-cached[0]<ttl:return self.reply(cached[1])
+   if cached and now-cached[0]<(ttl if cached[1].get('response') else min(ttl,120)):return self.reply(cached[1])
    while CALLS and now-CALLS[0]>=86400:CALLS.popleft()
-   if len(CALLS)>=LIMIT or sum(now-x<60 for x in CALLS)>=8:
+   if len(CALLS)>=LIMIT or sum(now-x<60 for x in CALLS)>=40 :
     if cached:return self.reply(cached[1])
     return self.reply({'error':'Đã chạm giới hạn gọi API của demo, thử lại sau'},429)
    CALLS.append(now)
@@ -184,11 +187,16 @@ class Handler(SimpleHTTPRequestHandler):
      TEAMS.update(str(t['team']['id']) for t in obj.get('response',[]))
     print('API result '+ep+' results='+str(obj.get('results',0))+' errors='+str(bool(obj.get('errors')))+' error_types='+str(error_kind(obj)),flush=True)
     if not obj.get('errors'):
-     if len(CACHE)>500:CACHE.clear()
+     if len(CACHE)>4000:
+      for key,_ in sorted(CACHE.items(),key=lambda item:item[1][0])[:500]:CACHE.pop(key,None)
      CACHE[cachekey]=(now,obj)
-    else:CACHE[cachekey]=(now,{'errors':obj.get('errors'),'response':[]})
+    else:
+     if cached and not cached[1].get('errors'):return self.reply(cached[1])
+     return self.reply({'error':'Dữ liệu tạm thời chưa khả dụng'},503)
     return self.reply(obj)
-   except Exception:return self.reply({'error':'Không kết nối được nhà cung cấp API'},502)
+   except Exception:
+    if cached and not cached[1].get('errors'):return self.reply(cached[1])
+    return self.reply({'error':'Dữ liệu tạm thời chưa khả dụng'},502)
 def verify_data(port):
  if not KEY:return
  for endpoint in ('fixtures','standings','teams'):
@@ -199,8 +207,13 @@ def verify_data(port):
    HEALTH['checks'][endpoint]={'results':count,'ok':(count>0 or endpoint=='fixtures') and not bool(data.get('errors')) and not bool(data.get('error')),'errorTypes':error_kind(data)}
   except Exception:HEALTH['checks'][endpoint]={'results':0,'ok':False}
  HEALTH['verified']=all(HEALTH['checks'].get(k,{}).get('ok') for k in ('fixtures','standings','teams'))
+ for ep in ('players/topscorers','players/topassists'):
+  try:
+   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?league=39&season='+str(current_season()),timeout=25) as res: data=json.load(res)
+   HEALTH['checks'][ep]={'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
+  except Exception:HEALTH['checks'][ep]={'results':0,'ok':False}
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
- if ISPORTS_KEY:animation_schedule()
+ # Animation is requested only when opened; statistics startup stays independent.
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
