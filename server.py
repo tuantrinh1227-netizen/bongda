@@ -16,6 +16,69 @@ os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
 CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=80; REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
 RULES={'leagues':{'id','season'},'fixtures':{'league','season','id','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
+
+# iSports schedule credentials are server-only; the separate Animation Access Key
+# is intended for domain-restricted provider iframe URLs.
+ISPORTS_KEY=os.getenv('ISPORTS_API_KEY','')
+ANIMATION_KEY=os.getenv('ISPORTS_ANIMATION_ACCESS_KEY','')
+ANIM_LOCK=threading.Lock()
+ANIM_CACHE={'at':0,'rows':[],'ok':False,'reason':'not_checked'}
+ALIASES={'man united':'manchester united','man utd':'manchester united','manchester utd':'manchester united','man city':'manchester city','spurs':'tottenham','tottenham hotspur':'tottenham','wolverhampton wanderers':'wolves','wolverhampton':'wolves','nottingham forest':'nottingham forest','nottm forest':'nottingham forest','nottingham':'nottingham forest','newcastle utd':'newcastle united','brighton and hove albion':'brighton','brighton hove albion':'brighton','west ham united':'west ham','leeds utd':'leeds united','afc bournemouth':'bournemouth','bournemouth afc':'bournemouth'}
+def normalize_team(s):
+ s=re.sub(r'[^a-z0-9 ]',' ',str(s).lower().replace('&',' and '))
+ s=' '.join(w for w in s.split() if w not in ('fc','afc','football','club'))
+ return ALIASES.get(s,s)
+def is_epl(row):
+ return str(row.get('leagueShortName','')).upper()=='ENG PR' or str(row.get('leagueName','')).lower().strip() in ('english premier league','premier league','england premier league')
+def animation_schedule():
+ now=time.time()
+ with ANIM_LOCK:
+  if now-ANIM_CACHE['at']<300:return dict(ANIM_CACHE)
+  ANIM_CACHE['at']=now
+  if not ISPORTS_KEY:
+   ANIM_CACHE.update(ok=False,reason='schedule_key_missing');return dict(ANIM_CACHE)
+  try:
+   url='https://api.isportsapi.com/sport/football/liveanimation/schedule?'+urllib.parse.urlencode({'api_key':ISPORTS_KEY})
+   req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'CHOSPORT/1.0'})
+   with urllib.request.urlopen(req,timeout=15) as res: obj=json.load(res)
+   rows=obj if isinstance(obj,list) else obj.get('data',obj.get('response'))
+   if isinstance(rows,dict):rows=rows.get('matches',rows.get('list'))
+   if not isinstance(rows,list) or isinstance(obj,dict) and str(obj.get('code',200)) not in ('0','200','1'):
+    ANIM_CACHE.update(ok=False,reason='provider_rejected')
+   else:
+    rows=[r for r in rows if isinstance(r,dict) and is_epl(r) and re.fullmatch(r'\d{1,12}',str(r.get('matchId','')))]
+    ANIM_CACHE.update(ok=True,rows=rows,reason='')
+  except urllib.error.HTTPError as e:ANIM_CACHE.update(ok=False,reason='http_'+str(e.code))
+  except Exception:ANIM_CACHE.update(ok=False,reason='upstream_unavailable')
+  print('ISPORTS schedule verification ok='+str(ANIM_CACHE['ok'])+' epl_matches='+str(len(ANIM_CACHE['rows']))+' reason='+ANIM_CACHE['reason'],flush=True)
+  return dict(ANIM_CACHE)
+def cached_fixture(fid):
+ with LOCK:
+  matches=[]
+  for (ep,keys),(stamp,obj) in CACHE.items():
+   if ep!='fixtures':continue
+   for row in obj.get('response',[]):
+    if str(row.get('fixture',{}).get('id'))==fid and row.get('league',{}).get('id')==39 and row.get('league',{}).get('season')==current_season():
+     matches.append((stamp,row))
+  return max(matches,key=lambda x:x[0])[1] if matches else None
+def match_animation(f,rows):
+ try:kickoff=datetime.fromisoformat(f['fixture']['date'].replace('Z','+00:00')).timestamp()
+ except Exception:return None
+ home=normalize_team(f['teams']['home']['name']);away=normalize_team(f['teams']['away']['name'])
+ candidates=[]
+ for r in rows:
+  try:
+   if normalize_team(r.get('homeName'))==home and normalize_team(r.get('awayName'))==away and abs(float(r['matchTime'])-kickoff)<=1800:candidates.append(r)
+  except (ValueError,TypeError,KeyError):continue
+ return candidates[0] if len(candidates)==1 else None
+def frame_ancestors():
+ # external distribution remains disabled until explicitly configured after license check
+ allowed=[]
+ for item in os.getenv('ANIMATION_EMBED_ORIGINS','').split(','):
+  item=item.strip()
+  if re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',item):allowed.append(item)
+ return "'self'"+(' '+' '.join(allowed) if allowed else '')
+
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
@@ -23,6 +86,32 @@ class Handler(SimpleHTTPRequestHandler):
   global REMAINING
   u=urllib.parse.urlsplit(self.path)
   if u.path=='/api/status':return self.reply({'configured':bool(KEY),'mode':'event-replay','dailyProcessLimit':LIMIT,'dataHealth':HEALTH,'today':today_vn().isoformat(),'season':current_season(),'from':season_start().isoformat(),'to':season_end().isoformat()})
+
+  if u.path=='/animation' or re.fullmatch(r'/embed(?:/(?:full|live|stats|timeline|score))?/\d{1,9}',u.path):
+   b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://www.isportslive8.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+  if u.path=='/api/animation/status':
+   return self.reply({'scheduleConfigured':bool(ISPORTS_KEY),'animationAccessConfigured':bool(ANIMATION_KEY),'scheduleVerified':ANIM_CACHE['ok'],'availableEplMatches':len(ANIM_CACHE['rows']),'reason':ANIM_CACHE['reason'],'externalEmbeddingEnabled':frame_ancestors()!="'self'"})
+  if u.path=='/api/animation':
+   params=dict(urllib.parse.parse_qsl(u.query));fid=params.get('fixture','')
+   if not re.fullmatch(r'\d{1,9}',fid) or fid not in FIXTURES:return self.reply({'error':'Invalid current-season fixture'},400)
+   f=cached_fixture(fid)
+   if not f:return self.reply({'error':'Fixture unavailable'},404)
+   live=f.get('fixture',{}).get('status',{}).get('short') in ('1H','2H','HT','ET','P','LIVE','BT')
+   if live:
+    try:
+     with urllib.request.urlopen('http://127.0.0.1:'+str(self.server.server_port)+'/api/fixtures?'+urllib.parse.urlencode({'id':fid,'timezone':'Asia/Ho_Chi_Minh'}),timeout=20) as res:fresh=json.load(res)
+     if fresh.get('response'):f=fresh['response'][0]
+    except Exception:pass
+   data=animation_schedule();m=match_animation(f,data['rows']) if data['ok'] else None
+   lang=params.get('lang','en');lang=lang if lang in ('en','vi','th','id') else 'en'
+   out={'fixture':f,'matched':bool(m),'scheduleVerified':data['ok'],'animationConfigured':bool(ANIMATION_KEY),'reason':data['reason'] if not data['ok'] else 'Animation Access Key required' if m and not ANIMATION_KEY else 'No matching iSports animation in current schedule' if not m else ''}
+   if m:
+    out['venue']=str(m.get('location',''));out['weather']=str(m.get('weather',''));out['temperature']=str(m.get('temperature',''))
+    if ANIMATION_KEY:
+     qs=urllib.parse.urlencode({'matchId':m['matchId'],'accessKey':ANIMATION_KEY,'lang':lang})
+     out['animationUrl']='https://www.isportslive8.com/football/detail.html?'+qs
+     out['timelineUrl']='https://www.isportslive8.com/football/process/attackdetail.aspx?'+qs+'&isDark=1'
+   return self.reply(out)
   if not u.path.startswith('/api/'):
    if u.path not in ('/','/index.html'):return self.reply({'error':'Not found'},404)
    return super().do_GET()
@@ -100,6 +189,7 @@ def verify_data(port):
   except Exception:HEALTH['checks'][endpoint]={'results':0,'ok':False}
  HEALTH['verified']=all(HEALTH['checks'].get(k,{}).get('ok') for k in ('fixtures','standings','teams'))
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
+ if ISPORTS_KEY:animation_schedule()
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
