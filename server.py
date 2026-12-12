@@ -223,8 +223,7 @@ def verify_data(port):
     HEALTH['checks'][ep]={'fixture':sample_id,'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
    except Exception:HEALTH['checks'][ep]={'fixture':sample_id,'results':0,'ok':False}
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
- # One independent iSports probe at startup; football statistics are already verified.
- if ISPORTS_KEY:animation_schedule()
+ # Native animation uses existing football fixtures and events only.
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
