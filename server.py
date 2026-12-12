@@ -15,9 +15,11 @@ def error_kind(obj):
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
 CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=max(100,min(7000,int(os.getenv('FOOTBALL_DAILY_LIMIT','2500')))); REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
-TEST_FIXTURE='1550229'
+TEST_FIXTURE=''
+TEST_DATE='2026-12-12'
+TEST_LOOKUP={'at':0,'rows':[]}
 def test_match(row):
- return str(row.get('fixture',{}).get('id'))==TEST_FIXTURE and row.get('league',{}).get('id')==135 and str(row.get('league',{}).get('season'))==str(current_season()) and row.get('teams',{}).get('home',{}).get('name','').lower().startswith('como') and row.get('teams',{}).get('away',{}).get('name','').lower().startswith('bologna')
+ return row.get('league',{}).get('id')==135 and str(row.get('fixture',{}).get('date',''))[:10] in ('2026-12-12','2026-12-13') and str(row.get('league',{}).get('season'))==str(current_season()) and row.get('teams',{}).get('home',{}).get('name','').lower().startswith('como') and row.get('teams',{}).get('away',{}).get('name','').lower().startswith('bologna')
 RULES={'leagues':{'id','season'},'fixtures':{'league','season','id','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
 
 # iSports schedule credentials are server-only; the separate Animation Access Key
@@ -93,6 +95,30 @@ def frame_ancestors():
   if re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',item):allowed.append(item)
  return "'self'"+(' '+' '.join(allowed) if allowed else '')
 
+
+def load_como_test():
+ global TEST_FIXTURE
+ if not KEY:return []
+ with LOCK:
+  now=time.time()
+  if now-TEST_LOOKUP['at']<120:return TEST_LOOKUP['rows']
+  while CALLS and now-CALLS[0]>=86400:CALLS.popleft()
+  if len(CALLS)>=LIMIT or sum(now-x<60 for x in CALLS)>=40:return TEST_LOOKUP['rows']
+  CALLS.append(now);TEST_LOOKUP['at']=now
+  try:
+   params={'league':135,'season':2026,'date':TEST_DATE,'timezone':'UTC'}
+   req=urllib.request.Request('https://v3.football.api-sports.io/fixtures?'+urllib.parse.urlencode(params),headers={'x-apisports-key':KEY,'Accept':'application/json'})
+   with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
+   if obj.get('errors'):return TEST_LOOKUP['rows']
+   rows=[r for r in obj.get('response',[]) if test_match(r)]
+   if len(rows)!=1:return TEST_LOOKUP['rows']
+   row=rows[0];TEST_FIXTURE=str(row['fixture']['id'])
+   FIXTURES[TEST_FIXTURE]=datetime.fromisoformat(row['fixture']['date'].replace('Z','+00:00')).astimezone(VN).date()
+   TEST_LOOKUP['rows']=rows
+   CACHE[('fixtures',tuple(sorted({'id':TEST_FIXTURE,'timezone':'Asia/Ho_Chi_Minh'}.items())))]=(now,{'response':rows,'results':1})
+   return rows
+  except Exception:return TEST_LOOKUP['rows']
+
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
@@ -103,6 +129,9 @@ class Handler(SimpleHTTPRequestHandler):
 
   if u.path=='/animation' or re.fullmatch(r'/embed(?:/(?:full|live|stats|timeline|score))?/\d{1,9}',u.path):
    b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://www.isportslive8.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+  if u.path=='/api/test-como':
+   rows=load_como_test()
+   return self.reply({'response':rows,'results':len(rows)})
   if u.path=='/api/animation/status':
    return self.reply({'scheduleConfigured':bool(ISPORTS_KEY),'animationAccessConfigured':bool(ANIMATION_KEY),'scheduleVerified':ANIM_CACHE['ok'],'availableEplMatches':len(ANIM_CACHE['rows']),'reason':ANIM_CACHE['reason'],'externalEmbeddingEnabled':frame_ancestors()!="'self'"})
   if u.path=='/api/animation':
@@ -232,7 +261,7 @@ def verify_data(port):
  try:
   def test_get(ep,params):
    with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?'+urllib.parse.urlencode(params),timeout=25) as res:return json.load(res)
-  result=test_get('fixtures',{'id':TEST_FIXTURE,'timezone':'Asia/Ho_Chi_Minh'})
+  result=test_get('test-como',{})
   row=next((r for r in result.get('response',[]) if test_match(r)),None)
   if row:
    info={'id':TEST_FIXTURE,'home':row['teams']['home']['name'],'away':row['teams']['away']['name'],'status':row['fixture']['status'],'goals':row['goals'],'checks':{}}
