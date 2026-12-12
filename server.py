@@ -38,7 +38,7 @@ def animation_schedule():
   if not ISPORTS_KEY:
    ANIM_CACHE.update(ok=False,reason='schedule_key_missing');return dict(ANIM_CACHE)
   try:
-   url='https://api.isportsapi.com/sport/football/liveanimation/schedule?'+urllib.parse.urlencode({'api_key':ISPORTS_KEY})
+   url='https://api-asia.isportsapi.com/sport/football/liveanimation/schedule?'+urllib.parse.urlencode({'api_key':ISPORTS_KEY})
    req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'CHOSPORT/1.0'})
    with urllib.request.urlopen(req,timeout=15) as res: obj=json.load(res)
    rows=obj if isinstance(obj,list) else obj.get('data',obj.get('response'))
@@ -53,7 +53,11 @@ def animation_schedule():
    if not isinstance(rows,list) or isinstance(obj,dict) and code not in ('0','200','1','missing'):
     ANIM_CACHE.update(ok=False,reason='provider_'+category+'_code_'+safe_code)
    else:
-    rows=[r for r in rows if isinstance(r,dict) and is_epl(r) and re.fullmatch(r'\d{1,12}',str(r.get('matchId','')))]
+    all_rows=[r for r in rows if isinstance(r,dict) and re.fullmatch(r'\d{1,12}',str(r.get('matchId','')))]
+    live_rows=[r for r in all_rows if str(r.get('status')) in ('1','2','3','4','5')]
+    sample=[{k:str(r.get(k,''))[:100] for k in ('matchId','leagueName','homeName','awayName','status')} for r in live_rows[:5]]
+    print('ISPORTS all-league probe total='+str(len(all_rows))+' live='+str(len(live_rows))+' sample='+json.dumps(sample),flush=True)
+    rows=[r for r in all_rows if is_epl(r)]
     ANIM_CACHE.update(ok=True,rows=rows,reason='')
   except urllib.error.HTTPError as e:ANIM_CACHE.update(ok=False,reason='http_'+str(e.code))
   except Exception:ANIM_CACHE.update(ok=False,reason='upstream_unavailable')
