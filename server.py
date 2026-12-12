@@ -15,6 +15,9 @@ def error_kind(obj):
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
 CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=max(100,min(7000,int(os.getenv('FOOTBALL_DAILY_LIMIT','2500')))); REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
+TEST_FIXTURE='1550229'
+def test_match(row):
+ return str(row.get('fixture',{}).get('id'))==TEST_FIXTURE and row.get('league',{}).get('id')==135 and str(row.get('league',{}).get('season'))==str(current_season()) and row.get('teams',{}).get('home',{}).get('name','').lower().startswith('como') and row.get('teams',{}).get('away',{}).get('name','').lower().startswith('bologna')
 RULES={'leagues':{'id','season'},'fixtures':{'league','season','id','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
 
 # iSports schedule credentials are server-only; the separate Animation Access Key
@@ -69,7 +72,7 @@ def cached_fixture(fid):
   for (ep,keys),(stamp,obj) in CACHE.items():
    if ep!='fixtures':continue
    for row in obj.get('response',[]):
-    if str(row.get('fixture',{}).get('id'))==fid and row.get('league',{}).get('id')==39 and row.get('league',{}).get('season')==current_season():
+    if str(row.get('fixture',{}).get('id'))==fid and (row.get('league',{}).get('id')==39 or test_match(row)) and row.get('league',{}).get('season')==current_season():
      matches.append((stamp,row))
   return max(matches,key=lambda x:x[0])[1] if matches else None
 def match_animation(f,rows):
@@ -142,7 +145,7 @@ class Handler(SimpleHTTPRequestHandler):
   if not KEY:return self.reply({'error':'Chưa cấu hình API key'},503)
   if 'league' not in params and not any(k in params for k in ('fixture','team','id')):return self.reply({'error':'Thiếu mã trận hoặc CLB'},400)
   fid=params.get('fixture') or (params.get('id') if ep=='fixtures' else None)
-  if fid and (fid not in FIXTURES or not season_start()<=FIXTURES[fid]<=season_end()):return self.reply({'error':'Chỉ hỗ trợ trận thuộc mùa hiện tại'},400)
+  if fid and not (ep=='fixtures' and fid==TEST_FIXTURE) and (fid not in FIXTURES or not season_start()<=FIXTURES[fid]<=season_end()):return self.reply({'error':'Chỉ hỗ trợ trận thuộc mùa hiện tại'},400)
   if params.get('team') and params['team'] not in TEAMS:return self.reply({'error':'CLB không nằm trong dữ liệu đã tải'},400)
   if 'h2h' in params and not set(params['h2h'].split('-')).issubset(TEAMS):return self.reply({'error':'CLB không hợp lệ'},400)
   if ep=='fixtures/headtohead':
@@ -179,10 +182,11 @@ class Handler(SimpleHTTPRequestHandler):
      except ValueError:REMAINING=None
     if ep=='fixtures' and not obj.get('errors'):
      for f in obj.get('response',[]):
-      if f.get('league',{}).get('id')==39:
+      if f.get('league',{}).get('id')==39 or test_match(f):
        kickoff=datetime.fromisoformat(f['fixture']['date'].replace('Z','+00:00')).astimezone(VN).date()
-       if str(f.get('league',{}).get('season'))==str(current_season()) and season_start()<=kickoff<=season_end():FIXTURES[str(f['fixture']['id'])]=kickoff;TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
-     obj['response']=[f for f in obj.get('response',[]) if season_start()<=FIXTURES.get(str(f.get('fixture',{}).get('id')),date.min)<=season_end()];obj['results']=len(obj['response'])
+       if str(f.get('league',{}).get('season'))==str(current_season()) and season_start()<=kickoff<=season_end():FIXTURES[str(f['fixture']['id'])]=kickoff
+        if f.get('league',{}).get('id')==39:TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
+     obj['response']=[f for f in obj.get('response',[]) if season_start()<=FIXTURES.get(str(f.get('fixture',{}).get('id')),date.min)<=season_end() and (f.get('league',{}).get('id')==39 or (fid==TEST_FIXTURE and test_match(f)))];obj['results']=len(obj['response'])
     if ep=='teams' and params.get('league')=='39' and not obj.get('errors'):
      TEAMS.update(str(t['team']['id']) for t in obj.get('response',[]))
     print('API result '+ep+' results='+str(obj.get('results',0))+' errors='+str(bool(obj.get('errors')))+' error_types='+str(error_kind(obj)),flush=True)
@@ -223,7 +227,21 @@ def verify_data(port):
     HEALTH['checks'][ep]={'fixture':sample_id,'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
    except Exception:HEALTH['checks'][ep]={'fixture':sample_id,'results':0,'ok':False}
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
- # Native animation uses existing football fixtures and events only.
+ # One explicitly requested Serie A test, separate from EPL.
+ try:
+  def test_get(ep,params):
+   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?'+urllib.parse.urlencode(params),timeout=25) as res:return json.load(res)
+  result=test_get('fixtures',{'id':TEST_FIXTURE,'timezone':'Asia/Ho_Chi_Minh'})
+  row=next((r for r in result.get('response',[]) if test_match(r)),None)
+  if row:
+   info={'id':TEST_FIXTURE,'home':row['teams']['home']['name'],'away':row['teams']['away']['name'],'status':row['fixture']['status'],'goals':row['goals'],'checks':{}}
+   for ep in ('fixtures/events','fixtures/statistics','fixtures/lineups'):
+    try:
+     r=test_get(ep,{'fixture':TEST_FIXTURE});info['checks'][ep]={'results':len(r.get('response') or []),'ok':not bool(r.get('error') or r.get('errors'))}
+    except Exception:info['checks'][ep]={'ok':False}
+   print('CHOSPORT COMO test '+json.dumps(info),flush=True)
+  else:print('CHOSPORT COMO test fixture not confirmed',flush=True)
+ except Exception:print('CHOSPORT COMO test unavailable',flush=True)
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
