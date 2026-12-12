@@ -15,6 +15,7 @@ def error_kind(obj):
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
 CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=max(100,min(7000,int(os.getenv('FOOTBALL_DAILY_LIMIT','2500')))); REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
+LEAGUES={39,135}
 TEST_FIXTURE=''
 TEST_DATE='2026-12-12'
 TEST_LOOKUP={'at':0,'rows':[]}
@@ -74,7 +75,7 @@ def cached_fixture(fid):
   for (ep,keys),(stamp,obj) in CACHE.items():
    if ep!='fixtures':continue
    for row in obj.get('response',[]):
-    if str(row.get('fixture',{}).get('id'))==fid and (row.get('league',{}).get('id')==39 or test_match(row)) and row.get('league',{}).get('season')==current_season():
+    if str(row.get('fixture',{}).get('id'))==fid and row.get('league',{}).get('id') in LEAGUES and row.get('league',{}).get('season')==current_season():
      matches.append((stamp,row))
   return max(matches,key=lambda x:x[0])[1] if matches else None
 def match_animation(f,rows):
@@ -170,11 +171,11 @@ class Handler(SimpleHTTPRequestHandler):
   if 'last' in params and not 1<=int(params['last'])<=10:return self.reply({'error':'Giới hạn đối đầu'},400)
   if 'page' in params and not 1<=int(params['page'])<=20:return self.reply({'error':'Giới hạn phân trang'},400)
   if allowed is None or set(params)-allowed:return self.reply({'error':'Endpoint hoặc tham số không hợp lệ'},400)
-  if 'league' in params and params['league']!='39' or 'id' in params and ep=='leagues' and params['id']!='39':return self.reply({'error':'Chỉ hỗ trợ Ngoại hạng Anh'},400)
+  if 'league' in params and int(params['league']) not in LEAGUES or 'id' in params and ep=='leagues' and int(params['id']) not in LEAGUES:return self.reply({'error':'Giải đấu không được hỗ trợ'},400)
   if not KEY:return self.reply({'error':'Chưa cấu hình API key'},503)
-  if 'league' not in params and not any(k in params for k in ('fixture','team','id')):return self.reply({'error':'Thiếu mã trận hoặc CLB'},400)
+  if 'league' not in params and not any(k in params for k in ('fixture','team','id','h2h')):return self.reply({'error':'Thiếu mã trận hoặc CLB'},400)
   fid=params.get('fixture') or (params.get('id') if ep=='fixtures' else None)
-  if fid and not (ep=='fixtures' and fid==TEST_FIXTURE) and (fid not in FIXTURES or not season_start()<=FIXTURES[fid]<=season_end()):return self.reply({'error':'Chỉ hỗ trợ trận thuộc mùa hiện tại'},400)
+  if fid and (fid not in FIXTURES or not season_start()<=FIXTURES[fid]<=season_end()):return self.reply({'error':'Chỉ hỗ trợ trận thuộc mùa hiện tại'},400)
   if params.get('team') and params['team'] not in TEAMS:return self.reply({'error':'CLB không nằm trong dữ liệu đã tải'},400)
   if 'h2h' in params and not set(params['h2h'].split('-')).issubset(TEAMS):return self.reply({'error':'CLB không hợp lệ'},400)
   if ep=='fixtures/headtohead':
@@ -183,13 +184,13 @@ class Handler(SimpleHTTPRequestHandler):
     for (kind,keys),(_,data) in CACHE.items():
      if kind!='fixtures':continue
      for f in data.get('response',[]):
-      if str(f.get('league',{}).get('season'))!=str(current_season()):continue
+      if str(f.get('league',{}).get('season'))!=str(current_season()) or (params.get('league') and str(f.get('league',{}).get('id'))!=params['league']):continue
       if {str(t.get('id')) for t in f.get('teams',{}).values()}==set(params.get('h2h','').split('-')) and f.get('fixture',{}).get('status',{}).get('short') in ('FT','AET','PEN'):
        matches[f['fixture']['id']]=f
     rows=sorted(matches.values(),key=lambda f:f['fixture']['date'],reverse=True)[:int(params.get('last','10'))]
    return self.reply({'response':rows,'results':len(rows),'note':'Chỉ đối đầu đã kết thúc trong mùa hiện tại'},200)
   if ep=='fixtures' and 'id' not in params:
-   if params.get('league')!='39' or params.get('season')!=str(current_season()):return self.reply({'error':'Chỉ tải lịch EPL mùa hiện tại'},400)
+   if params.get('league') not in ('39','135') or params.get('season')!=str(current_season()):return self.reply({'error':'Chỉ tải lịch mùa hiện tại'},400)
    params['timezone']='Asia/Ho_Chi_Minh'
   cachekey=(ep,tuple(sorted(params.items())));now=time.time();ttl=60 if ep=='fixtures' and 'id' in params else 120 if ep=='fixtures' else 90 if ep in ('fixtures/statistics','fixtures/events','fixtures/players') else 600 if ep=='fixtures/lineups' else 900 if ep in ('standings','odds','predictions','injuries') else 21600
   if fid and ep.startswith('fixtures/'):
@@ -211,13 +212,13 @@ class Handler(SimpleHTTPRequestHandler):
      except ValueError:REMAINING=None
     if ep=='fixtures' and not obj.get('errors'):
      for f in obj.get('response',[]):
-      if f.get('league',{}).get('id')==39 or test_match(f):
+      if f.get('league',{}).get('id') in LEAGUES and (not params.get('league') or str(f['league']['id'])==params['league']):
        kickoff=datetime.fromisoformat(f['fixture']['date'].replace('Z','+00:00')).astimezone(VN).date()
        if str(f.get('league',{}).get('season'))==str(current_season()) and season_start()<=kickoff<=season_end():
         FIXTURES[str(f['fixture']['id'])]=kickoff
-        if f.get('league',{}).get('id')==39:TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
-     obj['response']=[f for f in obj.get('response',[]) if season_start()<=FIXTURES.get(str(f.get('fixture',{}).get('id')),date.min)<=season_end() and (f.get('league',{}).get('id')==39 or (fid==TEST_FIXTURE and test_match(f)))];obj['results']=len(obj['response'])
-    if ep=='teams' and params.get('league')=='39' and not obj.get('errors'):
+        TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
+     obj['response']=[f for f in obj.get('response',[]) if season_start()<=FIXTURES.get(str(f.get('fixture',{}).get('id')),date.min)<=season_end() and f.get('league',{}).get('id') in LEAGUES and str(f.get('league',{}).get('season'))==str(current_season()) and (not params.get('league') or str(f['league']['id'])==params['league'])];obj['results']=len(obj['response'])
+    if ep=='teams' and params.get('league') in ('39','135') and not obj.get('errors'):
      TEAMS.update(str(t['team']['id']) for t in obj.get('response',[]))
     print('API result '+ep+' results='+str(obj.get('results',0))+' errors='+str(bool(obj.get('errors')))+' error_types='+str(error_kind(obj)),flush=True)
     if not obj.get('errors'):
@@ -257,7 +258,19 @@ def verify_data(port):
     HEALTH['checks'][ep]={'fixture':sample_id,'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
    except Exception:HEALTH['checks'][ep]={'fixture':sample_id,'results':0,'ok':False}
  print('CHOSPORT data verification '+json.dumps(HEALTH),flush=True)
- # One explicitly requested Serie A test, separate from EPL.
+ # Verify Serie A with the same existing provider and season.
+ serie={}
+ for ep in ('fixtures','standings','teams','players/topscorers','players/topassists'):
+  query='league=135&season='+str(current_season())+('&timezone=Asia%2FHo_Chi_Minh' if ep=='fixtures' else '')
+  try:
+   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?'+query,timeout=25) as res:data=json.load(res)
+   rows=data.get('response') or []
+   serie[ep]={'results':len(rows),'ok':bool(rows) and not bool(data.get('error') or data.get('errors'))}
+   if ep=='standings' and rows:serie[ep]['clubs']=len(rows[0].get('league',{}).get('standings',[[]])[0])
+  except Exception:serie[ep]={'results':0,'ok':False}
+ HEALTH['serieA']=serie
+ print('CHOSPORT SERIE A verification '+json.dumps(serie),flush=True)
+ # Preserve the original explicit test link.
  try:
   def test_get(ep,params):
    with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?'+urllib.parse.urlencode(params),timeout=25) as res:return json.load(res)
