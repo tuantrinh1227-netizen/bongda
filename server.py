@@ -120,6 +120,104 @@ def load_como_test():
    return rows
   except Exception:return TEST_LOOKUP['rows']
 
+
+# Separate XY provider; no secret or upstream raw payload is exposed to visitors.
+XY_KEY=os.getenv('FOOTBALLAPI_XY_KEY','').strip()
+XY_LOCK=threading.Lock()
+XY_CACHE={}
+XY_CALLS=0
+XY_DAY=''
+XY_BLOCK=0
+XY_LIMIT=2000
+def xy_request(feed,params=None):
+ global XY_CALLS,XY_DAY,XY_BLOCK
+ now=time.time();k=(feed,tuple(sorted((params or {}).items())))
+ ttl=20 if feed=='ball-tracker-matches' else 5
+ with XY_LOCK:
+  old=XY_CACHE.get(k)
+  if old and now-old[0]<ttl:return old[1]
+  day=datetime.now(timezone.utc).date().isoformat()
+  if day!=XY_DAY:XY_DAY=day;XY_CALLS=0
+  if not XY_KEY:return {'state':'not_configured'}
+  if now<XY_BLOCK or XY_CALLS>=XY_LIMIT:return {'state':'paused'}
+  XY_CALLS+=1
+  try:
+   url='https://footballapi.net/api/v1/football/'+feed
+   if params:url+='?'+urllib.parse.urlencode(params)
+   req=urllib.request.Request(url,headers={'X-API-Key':XY_KEY,'Accept':'application/json'})
+   with urllib.request.urlopen(req,timeout=12) as res:obj=json.load(res)
+   data=obj.get('data')
+   out={'state':'ok','data':data} if isinstance(data,dict) else {'state':'invalid_response'}
+  except urllib.error.HTTPError as e:
+   out={'state':'http_'+str(e.code)}
+   if e.code in (401,403):XY_BLOCK=now+3600
+   elif e.code==429:XY_BLOCK=now+max(60,int(e.headers.get('Retry-After','60')) if str(e.headers.get('Retry-After','')).isdigit() else 60)
+   elif e.code>=500:XY_BLOCK=now+15
+  except Exception:out={'state':'unavailable'};XY_BLOCK=now+15
+  XY_CACHE[k]=(now,out)
+  if len(XY_CACHE)>300:
+   for key,_ in sorted(XY_CACHE.items(),key=lambda x:x[1][0])[:100]:XY_CACHE.pop(key,None)
+  return out
+def xy_name(row,side):
+ for k in (side+'Name',side+'TeamName',side+'Team',side,side+'_name',side+'_team'):
+  val=row.get(k)
+  if isinstance(val,dict):val=val.get('name') or val.get('@name') or val.get('teamName')
+  if isinstance(val,str) and val:return val
+ teams=row.get('teams')
+ if isinstance(teams,dict):
+  val=teams.get(side)
+  if isinstance(val,dict):return str(val.get('name') or '')
+  if isinstance(val,str):return val
+ return ''
+def xy_normal(s):
+ s=normalize_team(s)
+ aliases={'como 1907':'como','bologna 1909':'bologna','bologna fc 1909':'bologna','inter milan':'inter','internazionale':'inter','ac milan':'milan','as roma':'roma','hellas verona':'verona','ssc napoli':'napoli'}
+ return aliases.get(s,s)
+def xy_match(f,rows):
+ h=xy_normal(f['teams']['home']['name']);a=xy_normal(f['teams']['away']['name'])
+ found=[r for r in rows if isinstance(r,dict) and xy_normal(xy_name(r,'home'))==h and xy_normal(xy_name(r,'away'))==a and re.fullmatch(r'[1-9]\d{0,11}',str(r.get('matchId','')))]
+ return found[0] if len(found)==1 else None
+def xy_position(result):
+ if result.get('state')!='ok':return {'state':result.get('state','unavailable')}
+ b=result.get('data',{}).get('ball')
+ if not isinstance(b,dict):return {'state':'no_position'}
+ try:
+  x=float(b['x']);y=float(b['y']);t=datetime.fromisoformat(str(b['updatedAt']).replace('Z','+00:00'))
+  if t.tzinfo is None:return {'state':'invalid_time'}
+  age=time.time()-t.timestamp()
+  if not(0<=x<=100 and 0<=y<=100 and -5<=age<=30):return {'state':'stale'}
+  return {'state':'live','x':x,'y':y,'updatedAt':t.isoformat()}
+ except (ValueError,TypeError,KeyError,OverflowError):return {'state':'invalid_position'}
+def xy_rows(result):
+ data=result.get('data')
+ rows=data.get('matches') if isinstance(data,dict) else None
+ return rows if isinstance(rows,list) else []
+def xy_for_fixture(fid):
+ f=cached_fixture(fid)
+ if not f:return {'state':'unknown_fixture'}
+ # Only current fixtures close to kickoff may be matched to live streams.
+ try:
+  kickoff=datetime.fromisoformat(f['fixture']['date'].replace('Z','+00:00')).timestamp()
+  if not -300<=time.time()-kickoff<=14400:return {'state':'not_live'}
+  if f['fixture']['status']['short'] in ('FT','AET','PEN','CANC','PST','ABD'):return {'state':'not_live'}
+ except Exception:return {'state':'not_live'}
+ listing=xy_request('ball-tracker-matches')
+ if listing.get('state')!='ok':return {'state':listing.get('state')}
+ m=xy_match(f,xy_rows(listing))
+ if not m:return {'state':'not_matched'}
+ if m.get('hasBallPosition') is not True:return {'state':'waiting_position'}
+ return xy_position(xy_request('ball-tracker',{'matchId':str(m['matchId'])}))
+def verify_xy():
+ if not XY_KEY:return
+ listing=xy_request('ball-tracker-matches')
+ rows=xy_rows(listing)
+ valid=[r for r in rows if isinstance(r,dict) and r.get('hasBallPosition') is True and re.fullmatch(r'[1-9]\d{0,11}',str(r.get('matchId','')))]
+ info={'state':listing.get('state'),'matches':len(rows),'withBall':len(valid)}
+ if valid:
+  r=valid[0];info['sample']={'home':xy_name(r,'home'),'away':xy_name(r,'away'),'matchId':str(r['matchId'])}
+  info['position']=xy_position(xy_request('ball-tracker',{'matchId':str(r['matchId'])}))
+ print('CHOSPORT XY verification '+json.dumps(info),flush=True)
+
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
@@ -130,6 +228,10 @@ class Handler(SimpleHTTPRequestHandler):
 
   if u.path=='/animation' or re.fullmatch(r'/embed(?:/(?:full|live|stats|timeline|score))?/\d{1,9}',u.path):
    b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://www.isportslive8.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+  if u.path=='/api/xy':
+   params=dict(urllib.parse.parse_qsl(u.query));fid=params.get('fixture','')
+   if not re.fullmatch(r'\d{1,9}',fid):return self.reply({'state':'invalid_fixture'},400)
+   return self.reply(xy_for_fixture(fid))
   if u.path=='/api/test-como':
    rows=load_como_test()
    return self.reply({'response':rows,'results':len(rows)})
@@ -289,4 +391,5 @@ if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
  threading.Thread(target=verify_data,args=(port,),daemon=True).start()
+ threading.Thread(target=verify_xy,daemon=True).start()
  server.serve_forever()
