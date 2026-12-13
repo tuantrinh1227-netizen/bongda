@@ -14,6 +14,23 @@ def error_kind(obj):
  return ['upstream_error'] if e else []
 os.chdir(Path(__file__).resolve().parent)
 KEY=os.getenv('FOOTBALL_API_KEY','') if os.getenv('PUBLIC_API_ENABLED','0')=='1' else ''
+SCC_BASE=os.getenv('STREAM_CONTROL_BASE_URL','').rstrip('/')
+SCC_KEY=os.getenv('STREAM_CONTROL_API_KEY','')
+if SCC_BASE and SCC_BASE!='https://scc-web-udp6.onrender.com':raise RuntimeError('Invalid Stream Control origin')
+def stats_request(endpoint,params):
+ params=dict(params)
+ if SCC_BASE and SCC_KEY:
+  if 'timezone' in params:params['timezone']='Asia/Ho_Chi_Minh'
+  return urllib.request.Request(SCC_BASE+'/api/v1/football/data/'+endpoint+'?'+urllib.parse.urlencode(params),headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+ return urllib.request.Request('https://v3.football.api-sports.io/'+endpoint+'?'+urllib.parse.urlencode(params),headers={'x-apisports-key':KEY,'Accept':'application/json'})
+def scc_simulation(fid):
+ if not SCC_BASE or not SCC_KEY:return {'available':False,'url':None,'provider':None}
+ if not re.fullmatch(r'\d{1,10}',str(fid)):return {'available':False,'url':None}
+ try:
+  req=urllib.request.Request(SCC_BASE+'/api/v1/football/matches/af-'+str(fid)+'/simulation',headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+  with urllib.request.urlopen(req,timeout=15) as res:return json.load(res)
+ except Exception:return {'available':False,'url':None,'provider':'SportScore','reason':'simulation_pending_or_unavailable'}
+
 CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=max(100,min(7000,int(os.getenv('FOOTBALL_DAILY_LIMIT','2500')))); REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
 LEAGUES={39,135}
 TEST_FIXTURE=''
@@ -99,7 +116,7 @@ def frame_ancestors():
 
 def load_como_test():
  global TEST_FIXTURE
- if not KEY:return []
+ if not KEY and not (SCC_BASE and SCC_KEY):return []
  with LOCK:
   now=time.time()
   if now-TEST_LOOKUP['at']<120:return TEST_LOOKUP['rows']
@@ -108,7 +125,7 @@ def load_como_test():
   CALLS.append(now);TEST_LOOKUP['at']=now
   try:
    params={'league':135,'season':2026,'date':TEST_DATE,'timezone':'UTC'}
-   req=urllib.request.Request('https://v3.football.api-sports.io/fixtures?'+urllib.parse.urlencode(params),headers={'x-apisports-key':KEY,'Accept':'application/json'})
+   req=stats_request('fixtures',params)
    with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
    if obj.get('errors'):return TEST_LOOKUP['rows']
    rows=[r for r in obj.get('response',[]) if test_match(r)]
@@ -224,10 +241,12 @@ class Handler(SimpleHTTPRequestHandler):
  def do_GET(self):
   global REMAINING
   u=urllib.parse.urlsplit(self.path)
-  if u.path=='/api/status':return self.reply({'configured':bool(KEY),'mode':'event-replay','dailyProcessLimit':LIMIT,'dataHealth':HEALTH,'today':today_vn().isoformat(),'season':current_season(),'from':season_start().isoformat(),'to':season_end().isoformat()})
+  if u.path=='/api/status':return self.reply({'configured':bool(KEY or SCC_BASE and SCC_KEY),'mode':'stream-control-test' if SCC_BASE and SCC_KEY else 'event-replay','statisticsSource':'Stream Control Center' if SCC_BASE and SCC_KEY else 'API-SPORTS','dailyProcessLimit':LIMIT,'dataHealth':HEALTH,'today':today_vn().isoformat(),'season':current_season(),'from':season_start().isoformat(),'to':season_end().isoformat()})
 
   if u.path=='/animation' or re.fullmatch(r'/embed(?:/(?:full|live|stats|timeline|score))?/\d{1,9}',u.path):
-   b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://www.isportslive8.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+   b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://www.isportslive8.com https://sportscore.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+  if u.path=='/api/streamcontrol/simulation':
+   params=dict(urllib.parse.parse_qsl(u.query));return self.reply(scc_simulation(params.get('fixture','')))
   if u.path=='/api/xy':
    params=dict(urllib.parse.parse_qsl(u.query));fid=params.get('fixture','')
    if not re.fullmatch(r'\d{1,9}',fid):return self.reply({'state':'invalid_fixture'},400)
@@ -274,7 +293,7 @@ class Handler(SimpleHTTPRequestHandler):
   if 'page' in params and not 1<=int(params['page'])<=20:return self.reply({'error':'Giới hạn phân trang'},400)
   if allowed is None or set(params)-allowed:return self.reply({'error':'Endpoint hoặc tham số không hợp lệ'},400)
   if 'league' in params and int(params['league']) not in LEAGUES or 'id' in params and ep=='leagues' and int(params['id']) not in LEAGUES:return self.reply({'error':'Giải đấu không được hỗ trợ'},400)
-  if not KEY:return self.reply({'error':'Chưa cấu hình API key'},503)
+  if not KEY and not (SCC_BASE and SCC_KEY):return self.reply({'error':'Chưa cấu hình API key'},503)
   if 'league' not in params and not any(k in params for k in ('fixture','team','id','h2h')):return self.reply({'error':'Thiếu mã trận hoặc CLB'},400)
   fid=params.get('fixture') or (params.get('id') if ep=='fixtures' else None)
   if fid and (fid not in FIXTURES or not season_start()<=FIXTURES[fid]<=season_end()):return self.reply({'error':'Chỉ hỗ trợ trận thuộc mùa hiện tại'},400)
@@ -307,7 +326,7 @@ class Handler(SimpleHTTPRequestHandler):
     return self.reply({'error':'Đã chạm giới hạn gọi API của demo, thử lại sau'},429)
    CALLS.append(now)
    try:
-    req=urllib.request.Request('https://v3.football.api-sports.io/'+ep+'?'+urllib.parse.urlencode(params),headers={'x-apisports-key':KEY,'Accept':'application/json'})
+    req=stats_request(ep,params)
     with urllib.request.urlopen(req,timeout=15) as res:
      obj=json.load(res)
      try:REMAINING=int(res.headers.get('x-ratelimit-requests-remaining','-1'))
@@ -335,7 +354,7 @@ class Handler(SimpleHTTPRequestHandler):
     if cached and not cached[1].get('errors'):return self.reply(cached[1])
     return self.reply({'error':'Dữ liệu tạm thời chưa khả dụng'},502)
 def verify_data(port):
- if not KEY:return
+ if not KEY and not (SCC_BASE and SCC_KEY):return
  for endpoint in ('fixtures','standings','teams'):
   query='league=39&season='+str(current_season())+('&timezone=Asia%2FHo_Chi_Minh' if endpoint=='fixtures' else '')
   try:
