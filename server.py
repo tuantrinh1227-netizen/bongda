@@ -124,7 +124,7 @@ def load_como_test():
   if len(CALLS)>=LIMIT or sum(now-x<60 for x in CALLS)>=40:return TEST_LOOKUP['rows']
   CALLS.append(now);TEST_LOOKUP['at']=now
   try:
-   params={'league':135,'season':2026,'date':TEST_DATE,'timezone':'UTC'}
+   params=({'league':135,'season':current_season(),'timezone':'Asia/Ho_Chi_Minh'} if SCC_BASE and SCC_KEY else {'league':135,'season':2026,'date':TEST_DATE,'timezone':'UTC'})
    req=stats_request('fixtures',params)
    with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
    if obj.get('errors'):return TEST_LOOKUP['rows']
