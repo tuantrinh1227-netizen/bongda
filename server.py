@@ -24,7 +24,7 @@ SCC_META_CACHE={}
 def scc_match_part(fid,part):
  if not SCC_KEY:return {'available':False,'reason':'scc_not_configured'}
  if not re.fullmatch(r'\d{1,9}',str(fid)) or part not in ('simulation','tracking'):return {'available':False,'reason':'invalid_request'}
- if str(fid) not in FIXTURES:return {'available':False,'reason':'unknown_fixture'}
+ if not cached_fixture(str(fid)):return {'available':False,'reason':'unknown_fixture'}
  k=(str(fid),part);stamp=time.time()
  with SCC_META_LOCK:
   old=SCC_META_CACHE.get(k)
@@ -49,43 +49,72 @@ def scc_match_part(fid,part):
 def scc_simulation(fid):return scc_match_part(fid,'simulation')
 
 CACHE={}; LOCK=threading.Lock(); CALLS=collections.deque(); FIXTURES={}; TEAMS=set(); LIMIT=max(100,min(7000,int(os.getenv('FOOTBALL_DAILY_LIMIT','2500')))); REMAINING=None; HEALTH={'verified':False,'season':current_season(),'checks':{}}
-# League catalog is loaded on demand from the same SCC key.
+# Customer calendar, not upstream provider's unrestricted league catalog.
 CATALOG_LOCK=threading.Lock()
 CATALOG={}
+CALENDAR={}
 CATALOG_AT=0
 CATALOG_TRY=0
+CATALOG_DAY=''
 CATALOG_STATE='pending'
-# These two existing competitions were verified with SCC before the catalog upgrade.
-KNOWN_LEAGUES={39:{'id':39,'name':'Premier League','country':'England','season':current_season()},135:{'id':135,'name':'Serie A','country':'Italy','season':current_season()}}
+CATALOG_STATUS=None
+CATALOG_TOTAL=0
+STATUS_NAMES={'NS':'Not Started','TBD':'Time to be defined','1H':'First Half','HT':'Halftime','2H':'Second Half','ET':'Extra Time','BT':'Break Time','P':'Penalty In Progress','LIVE':'In Progress','INT':'Interrupted','SUSP':'Suspended','FT':'Match Finished','AET':'Match Finished After Extra Time','PEN':'Match Finished After Penalties','PST':'Postponed','CANC':'Cancelled'}
+def normalized_match(row):
+ l=row.get('league') or {};h=row.get('home_team') or {};a=row.get('away_team') or {}
+ fid=row.get('provider_id');mid=row.get('match_id')
+ if not isinstance(fid,int) or mid!='af-'+str(fid) or not isinstance(l.get('id'),int) or not isinstance(l.get('season'),int) or not l.get('name') or not h.get('name') or not a.get('name'):raise ValueError('invalid SCC match')
+ stamp=datetime.fromisoformat(row['kickoff'].replace('Z','+00:00'))
+ if stamp.tzinfo is None:raise ValueError('missing timezone')
+ short=row.get('provider_status') or {'live':'LIVE','scheduled':'NS','finished':'FT','postponed':'PST','suspended':'SUSP','cancelled':'CANC'}.get(row.get('status'),'TBD')
+ return {'fixture':{'id':fid,'date':stamp.astimezone(VN).isoformat(),'status':{'short':short,'long':STATUS_NAMES.get(short,short),'elapsed':row.get('minute'),'extra':row.get('extra_minute')},'venue':row.get('venue') or {},'referee':row.get('referee')},'league':l,'teams':{'home':h,'away':a},'goals':row.get('score') or {'home':None,'away':None},'score':row.get('period_scores') or {}}
 def catalog():
- global CATALOG,CATALOG_AT,CATALOG_TRY,CATALOG_STATE
- stamp=time.time()
+ global CATALOG,CALENDAR,CATALOG_AT,CATALOG_TRY,CATALOG_DAY,CATALOG_STATE,CATALOG_STATUS,CATALOG_TOTAL
+ stamp=time.time();day=today_vn().isoformat()
  with CATALOG_LOCK:
-  if SCC_KEY and stamp-CATALOG_TRY>(3600 if CATALOG_STATE=='ready' else 30):
+  if CATALOG_DAY!=day:
+   CATALOG={};CALENDAR={};CATALOG_DAY=day;CATALOG_TRY=0;CATALOG_STATE='pending'
+  if SCC_KEY and stamp-CATALOG_TRY>=60:
    CATALOG_TRY=stamp
    try:
-    req=stats_request('leagues',{'current':'true'})
-    with urllib.request.urlopen(req,timeout=18) as res:obj=json.load(res)
-    if obj.get('errors') or obj.get('scc',{}).get('pending') or obj.get('scc',{}).get('error'):raise ValueError('catalog pending')
-    rows=obj.get('response')
-    if not isinstance(rows,list) or not rows:raise ValueError('catalog empty')
-    result={}
+    rows=[];total=None;page=1
+    while page<=100:
+     req=urllib.request.Request(SCC_BASE+'/api/v1/football/matches?'+urllib.parse.urlencode({'page':page,'limit':200}),headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+     with urllib.request.urlopen(req,timeout=18) as res:obj=json.load(res)
+     items=obj.get('items');count=obj.get('total')
+     if not isinstance(items,list) or not isinstance(count,int) or count<0:raise ValueError('invalid SCC calendar')
+     if total is None:total=count
+     if total!=count:raise ValueError('calendar changed during pagination')
+     rows.extend(items)
+     if len(rows)>=total:break
+     if not items:raise ValueError('incomplete calendar')
+     page+=1
+    if len(rows)!=total:raise ValueError('incomplete calendar')
+    result={};matches={};live=0
     for row in rows:
-     league=row.get('league') or {};country=row.get('country') or {}
-     seasons=[x for x in row.get('seasons',[]) if x.get('current') is True and isinstance(x.get('year'),int)]
-     if not seasons or not isinstance(league.get('id'),int) or not league.get('name'):continue
-     se=max(seasons,key=lambda x:x['year'])
-     result[league['id']]={'id':league['id'],'name':str(league['name']),'country':str(country.get('name') or ''),'logo':league.get('logo'),'type':league.get('type'),'season':se['year'],'start':se.get('start'),'end':se.get('end')}
-    if not result:raise ValueError('no current leagues')
-    CATALOG=result;CATALOG_AT=stamp;CATALOG_STATE='ready'
-    print('CHOSPORT SCC league catalog '+json.dumps({'results':len(result),'sample':[result[k] for k in list(result)[:8]]},ensure_ascii=False),flush=True)
+     f=normalized_match(row);l=f['league'];lid=l['id'];fid=str(f['fixture']['id'])
+     if fid in matches:raise ValueError('duplicate match')
+     matches[fid]=f
+     entry=result.setdefault(lid,{'id':lid,'name':str(l['name']),'country':str(l.get('country') or ''),'logo':l.get('logo'),'season':l['season'],'matches':0,'live':0})
+     entry['matches']+=1
+     if row.get('status')=='live':entry['live']+=1;live+=1
+    CATALOG=result;CALENDAR=matches;CATALOG_AT=stamp;CATALOG_TOTAL=total;CATALOG_STATUS=200;CATALOG_STATE='ready'
+    print('CHOSPORT SCC customer calendar '+json.dumps({'http':200,'matches':total,'leagues':len(result),'live':live,'competitions':[{'id':v['id'],'name':v['name'],'country':v['country'],'matches':v['matches']} for v in result.values()]},ensure_ascii=False),flush=True)
    except urllib.error.HTTPError as e:
-    CATALOG_STATE='stale' if CATALOG else 'partial';print('SCC league catalog HTTP '+str(e.code),flush=True)
-   except Exception:
-    CATALOG_STATE='stale' if CATALOG else 'partial';print('SCC league catalog pending',flush=True)
-  return dict(CATALOG or KNOWN_LEAGUES),CATALOG_STATE
-def league_season(lid):
- rows,_=catalog();row=rows.get(int(lid));return row.get('season') if row else None
+    CATALOG_STATUS=e.code
+    if e.code in (401,403):CATALOG={};CALENDAR={};CATALOG_AT=0;CATALOG_TOTAL=0
+    CATALOG_STATE='stale' if CALENDAR else 'unavailable'
+    print('CHOSPORT SCC customer calendar HTTP '+str(e.code),flush=True)
+   except Exception as e:
+    CATALOG_STATUS=None;CATALOG_STATE='stale' if CALENDAR else 'unavailable'
+    print('CHOSPORT SCC customer calendar unavailable '+type(e).__name__,flush=True)
+  if stamp-CATALOG_AT>300 and CATALOG_STATE!='ready':return {},CATALOG_STATE
+  return dict(CATALOG),CATALOG_STATE
+def calendar_fixtures(params=None):
+ params=params or {};rows,state=catalog()
+ if not rows:return [],state
+ with CATALOG_LOCK:
+  return [v for v in CALENDAR.values() if (not params.get('league') or str(v['league']['id'])==params['league']) and (not params.get('id') or str(v['fixture']['id'])==params['id'])],state
 def fixture_valid(f,params=None,rows=None):
  l=f.get('league') or {};params=params or {}
  if rows is None:rows,_=catalog()
@@ -94,24 +123,11 @@ def fixture_valid(f,params=None,rows=None):
  if params.get('league') and str(l['id'])!=params['league']:return False
  if params.get('id') and str(f.get('fixture',{}).get('id'))!=params['id']:return False
  return True
-
-TEST_FIXTURE=''
-TEST_DATE='2026-12-12'
-TEST_LOOKUP={'at':0,'rows':[]}
-def test_match(row):
- return row.get('league',{}).get('id')==135 and str(row.get('fixture',{}).get('date',''))[:10] in ('2026-12-12','2026-12-13') and str(row.get('league',{}).get('season'))==str(current_season()) and row.get('teams',{}).get('home',{}).get('name','').lower().startswith('como') and row.get('teams',{}).get('away',{}).get('name','').lower().startswith('bologna')
 RULES={'leagues':{'id','season'},'fixtures':{'league','season','id','timezone'},'fixtures/rounds':{'league','season','current'},'fixtures/statistics':{'fixture','team'},'fixtures/events':{'fixture','team'},'fixtures/lineups':{'fixture','team'},'fixtures/players':{'fixture','team'},'fixtures/headtohead':{'h2h','last','league','season'},'standings':{'league','season'},'teams':{'league','season','id'},'teams/statistics':{'league','season','team'},'players':{'league','season','team','id','page'},'players/squads':{'team'},'players/topscorers':{'league','season'},'players/topassists':{'league','season'},'players/topyellowcards':{'league','season'},'players/topredcards':{'league','season'},'injuries':{'league','season','fixture','team'},'predictions':{'fixture'},'odds':{'league','season','fixture','page'},'coachs':{'team'},'transfers':{'team','player'},'trophies':{'player','coach'},'sidelined':{'player','coach'},'venues':{'id'}}
 
 def cached_fixture(fid):
- rows,_=catalog()
- with LOCK:
-  matches=[]
-  for (ep,keys),(stamp,obj) in CACHE.items():
-   if ep!='fixtures':continue
-   for row in obj.get('response',[]):
-    if str(row.get('fixture',{}).get('id'))==fid and fixture_valid(row,rows=rows):
-     matches.append((stamp,row))
-  return max(matches,key=lambda x:x[0])[1] if matches else None
+ rows,_=calendar_fixtures({'id':str(fid)})
+ return rows[0] if rows else None
 def frame_ancestors():
  # external distribution remains disabled until explicitly configured after license check
  allowed=[]
@@ -119,30 +135,6 @@ def frame_ancestors():
   item=item.strip()
   if re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',item):allowed.append(item)
  return "'self'"+(' '+' '.join(allowed) if allowed else '')
-
-
-def load_como_test():
- global TEST_FIXTURE
- if not SCC_KEY:return []
- with LOCK:
-  now=time.time()
-  if now-TEST_LOOKUP['at']<120:return TEST_LOOKUP['rows']
-  while CALLS and now-CALLS[0]>=86400:CALLS.popleft()
-  if len(CALLS)>=LIMIT or sum(now-x<60 for x in CALLS)>=40:return TEST_LOOKUP['rows']
-  CALLS.append(now);TEST_LOOKUP['at']=now
-  try:
-   params={'league':135,'season':current_season(),'timezone':'Asia/Ho_Chi_Minh'}
-   req=stats_request('fixtures',params)
-   with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
-   if obj.get('errors'):return TEST_LOOKUP['rows']
-   rows=[r for r in obj.get('response',[]) if test_match(r)]
-   if len(rows)!=1:return TEST_LOOKUP['rows']
-   row=rows[0];TEST_FIXTURE=str(row['fixture']['id'])
-   FIXTURES[TEST_FIXTURE]=datetime.fromisoformat(row['fixture']['date'].replace('Z','+00:00')).astimezone(VN).date()
-   TEST_LOOKUP['rows']=rows
-   CACHE[('fixtures',tuple(sorted({'id':TEST_FIXTURE,'timezone':'Asia/Ho_Chi_Minh'}.items())))]=(now,{'response':rows,'results':1})
-   return rows
-  except Exception:return TEST_LOOKUP['rows']
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -157,7 +149,7 @@ class Handler(SimpleHTTPRequestHandler):
    b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://sportscore.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
   if u.path=='/api/competitions':
    rows,state=catalog();items=sorted(rows.values(),key=lambda x:(x['country'],x['name']))
-   return self.reply({'response':items,'results':len(items),'state':state,'complete':state=='ready','source':'SCC'})
+   return self.reply({'response':items,'results':len(items),'state':state,'complete':state=='ready','source':'SCC','scope':'customer-calendar','matches':CATALOG_TOTAL,'upstreamStatus':CATALOG_STATUS,'today':today_vn().isoformat()})
   if u.path=='/api/streamcontrol/simulation':
    params=dict(urllib.parse.parse_qsl(u.query));return self.reply(scc_simulation(params.get('fixture','')))
   if u.path=='/api/xy':
@@ -165,8 +157,7 @@ class Handler(SimpleHTTPRequestHandler):
    if not re.fullmatch(r'\d{1,9}',fid):return self.reply({'state':'invalid_fixture'},400)
    return self.reply({'state':'unavailable','reason':'SCC tracking has no verified coordinate feed'})
   if u.path=='/api/test-como':
-   rows=load_como_test()
-   return self.reply({'response':rows,'results':len(rows)})
+   return self.reply({'response':[],'results':0})
   if u.path=='/api/animation/status':
    return self.reply({'configured':bool(SCC_KEY),'source':'SCC','externalEmbeddingEnabled':frame_ancestors()!="'self'"})
   if u.path=='/api/animation':
@@ -194,7 +185,7 @@ class Handler(SimpleHTTPRequestHandler):
   if not SCC_KEY:return self.reply({'error':'Chưa cấu hình SCC API key'},503)
   if 'league' not in params and not any(k in params for k in ('fixture','team','id','h2h')):return self.reply({'error':'Thiếu mã trận hoặc CLB'},400)
   fid=params.get('fixture') or (params.get('id') if ep=='fixtures' else None)
-  if fid and ep!='fixtures' and fid not in FIXTURES:return self.reply({'error':'Chỉ hỗ trợ trận thuộc mùa hiện tại'},400)
+  if fid and ep!='fixtures' and not cached_fixture(fid):return self.reply({'error':'Trận không thuộc lịch SCC hiện tại'},404)
   if params.get('team') and params['team'] not in TEAMS:return self.reply({'error':'CLB không nằm trong dữ liệu đã tải'},400)
   if 'h2h' in params and not set(params['h2h'].split('-')).issubset(TEAMS):return self.reply({'error':'CLB không hợp lệ'},400)
   if ep=='fixtures/headtohead':
@@ -208,9 +199,12 @@ class Handler(SimpleHTTPRequestHandler):
        matches[f['fixture']['id']]=f
     rows=sorted(matches.values(),key=lambda f:f['fixture']['date'],reverse=True)[:int(params.get('last','10'))]
    return self.reply({'response':rows,'results':len(rows),'note':'Chỉ đối đầu đã kết thúc trong mùa hiện tại'},200)
-  if ep=='fixtures' and 'id' not in params:
-   if not params.get('league') or params.get('season')!=str(catalog_rows.get(int(params['league']),{}).get('season')):return self.reply({'error':'Chỉ tải lịch mùa hiện tại'},400)
-   params['timezone']='Asia/Ho_Chi_Minh'
+  if ep=='fixtures':
+   rows,state=calendar_fixtures(params)
+   if state not in ('ready','stale'):return self.reply({'error':'Lịch SCC chưa khả dụng','upstreamStatus':CATALOG_STATUS},503)
+   with LOCK:
+    for f in rows:TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
+   return self.reply({'response':rows,'results':len(rows),'state':state,'source':'SCC customer calendar'})
   cachekey=(ep,tuple(sorted(params.items())));now=time.time();ttl=60 if ep=='fixtures' and 'id' in params else 120 if ep=='fixtures' else 90 if ep in ('fixtures/statistics','fixtures/events','fixtures/players') else 600 if ep=='fixtures/lineups' else 900 if ep in ('standings','odds','predictions','injuries') else 21600
   if fid and ep.startswith('fixtures/'):
    match=cached_fixture(fid)
@@ -256,64 +250,11 @@ class Handler(SimpleHTTPRequestHandler):
    except Exception:
     if cached and not cached[1].get('errors'):return self.reply(cached[1])
     return self.reply({'error':'Dữ liệu tạm thời chưa khả dụng'},502)
-def verify_data(port):
- if not SCC_KEY:return
- catalog()
- for endpoint in ('fixtures','standings','teams'):
-  query='league=39&season='+str(current_season())+('&timezone=Asia%2FHo_Chi_Minh' if endpoint=='fixtures' else '')
-  try:
-   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+endpoint+'?'+query,timeout=25) as res: data=json.load(res)
-   count=len(data.get('response') or [])
-   HEALTH['checks'][endpoint]={'results':count,'ok':(count>0 or endpoint=='fixtures') and not bool(data.get('errors')) and not bool(data.get('error')),'errorTypes':error_kind(data)}
-  except Exception:HEALTH['checks'][endpoint]={'results':0,'ok':False}
- HEALTH['verified']=all(HEALTH['checks'].get(k,{}).get('ok') for k in ('fixtures','standings','teams'))
- for ep in ('players/topscorers','players/topassists'):
-  try:
-   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?league=39&season='+str(current_season()),timeout=25) as res: data=json.load(res)
-   HEALTH['checks'][ep]={'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
-  except Exception:HEALTH['checks'][ep]={'results':0,'ok':False}
- with LOCK:
-  complete=[row for (ep,keys),(_,obj) in CACHE.items() if ep=='fixtures' for row in obj.get('response',[]) if row.get('fixture',{}).get('status',{}).get('short') in ('FT','AET','PEN')]
- if complete:
-  sample=next((row for row in complete if str(row['fixture']['id'])=='1557515'),None) or max(complete,key=lambda row:row['fixture']['date'])
-  sample_id=str(sample['fixture']['id'])
-  for ep in ('fixtures/statistics','fixtures/events','fixtures/lineups','fixtures/players'):
-   try:
-    with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?fixture='+sample_id,timeout=25) as res:data=json.load(res)
-    HEALTH['checks'][ep]={'fixture':sample_id,'results':len(data.get('response') or []),'ok':not bool(data.get('error') or data.get('errors'))}
-   except Exception:HEALTH['checks'][ep]={'fixture':sample_id,'results':0,'ok':False}
- print('CHOSPORT SCC-only data verification '+json.dumps(HEALTH),flush=True)
- # Verify Serie A with the same existing provider and season.
- serie={}
- for ep in ('fixtures','standings','teams','players/topscorers','players/topassists'):
-  query='league=135&season='+str(current_season())+('&timezone=Asia%2FHo_Chi_Minh' if ep=='fixtures' else '')
-  try:
-   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?'+query,timeout=25) as res:data=json.load(res)
-   rows=data.get('response') or []
-   serie[ep]={'results':len(rows),'ok':bool(rows) and not bool(data.get('error') or data.get('errors'))}
-   if ep=='standings' and rows:serie[ep]['clubs']=len(rows[0].get('league',{}).get('standings',[[]])[0])
-  except Exception:serie[ep]={'results':0,'ok':False}
- HEALTH['serieA']=serie
- print('CHOSPORT SERIE A verification '+json.dumps(serie),flush=True)
- # Preserve the original explicit test link.
- try:
-  def test_get(ep,params):
-   with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/api/'+ep+'?'+urllib.parse.urlencode(params),timeout=25) as res:return json.load(res)
-  result=test_get('test-como',{})
-  row=next((r for r in result.get('response',[]) if test_match(r)),None)
-  if row:
-   info={'id':TEST_FIXTURE,'home':row['teams']['home']['name'],'away':row['teams']['away']['name'],'status':row['fixture']['status'],'goals':row['goals'],'checks':{}}
-   for ep in ('fixtures/events','fixtures/statistics','fixtures/lineups'):
-    try:
-     r=test_get(ep,{'fixture':TEST_FIXTURE});info['checks'][ep]={'results':len(r.get('response') or []),'ok':not bool(r.get('error') or r.get('errors'))}
-    except Exception:info['checks'][ep]={'ok':False}
-   print('CHOSPORT COMO test '+json.dumps(info),flush=True)
-  else:print('CHOSPORT COMO test fixture not confirmed',flush=True)
- except Exception:print('CHOSPORT COMO test unavailable',flush=True)
 def verify_loop(port):
  while True:
-  verify_data(port)
-  time.sleep(300 if HEALTH.get('verified') and all(r.get('ok') for r in HEALTH.get('serieA',{}).values()) else 60)
+  rows,state=catalog()
+  HEALTH.update(verified=state=='ready',checks={'customerCalendar':{'ok':state=='ready','leagues':len(rows),'matches':CATALOG_TOTAL,'http':CATALOG_STATUS}})
+  time.sleep(60)
 
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
