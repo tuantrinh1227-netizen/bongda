@@ -406,9 +406,14 @@ def verify_data(port):
    print('CHOSPORT COMO test '+json.dumps(info),flush=True)
   else:print('CHOSPORT COMO test fixture not confirmed',flush=True)
  except Exception:print('CHOSPORT COMO test unavailable',flush=True)
+def verify_loop(port):
+ while True:
+  verify_data(port)
+  time.sleep(300 if HEALTH.get('verified') and all(r.get('ok') for r in HEALTH.get('serieA',{}).values()) else 60)
+
 if __name__=='__main__':
  port=int(os.getenv('PORT','8080'))
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
- threading.Thread(target=verify_data,args=(port,),daemon=True).start()
+ threading.Thread(target=verify_loop,args=(port,),daemon=True).start()
  threading.Thread(target=verify_xy,daemon=True).start()
  server.serve_forever()
