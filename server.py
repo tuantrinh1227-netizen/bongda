@@ -36,12 +36,13 @@ def scc_match_part(fid,part):
    if part=='simulation':
     url=obj.get('url')
     valid=bool(obj.get('available') and isinstance(url,str) and re.fullmatch(r'https://sportscore\.com/api/widget/tracker/\?sport=football&id=[A-Za-z0-9_-]{3,80}',url))
-    out={'available':valid,'url':url if valid else None,'provider':'SportScore' if valid else None,'attribution':obj.get('attribution') if valid else None,'reason':None if valid else 'simulation_unavailable'}
+    out={'available':valid,'url':url if valid else None,'provider':'SportScore' if valid else None,'attribution':obj.get('attribution') if valid else None,'reason':None if valid else 'simulation_unavailable','mappingStatus':obj.get('status')}
    else:
     # SCC tracking currently returns no coordinate contract beyond availability/null.
     out={'available':False,'ball_coordinates':None,'player_coordinates':None,'reason':'tracking_not_supported' if not obj.get('available') else 'coordinate_contract_unverified'}
   except urllib.error.HTTPError as e:out={'available':False,'reason':'scc_http_'+str(e.code)}
   except Exception:out={'available':False,'reason':'scc_unavailable'}
+  if part=='simulation':print('CHOSPORT SCC simulation '+json.dumps({'fixture':str(fid),'available':out.get('available',False),'reason':out.get('reason'),'mappingStatus':out.get('mappingStatus')}),flush=True)
   SCC_META_CACHE[k]=(stamp,out)
   if len(SCC_META_CACHE)>1000:
    for key,_ in sorted(SCC_META_CACHE.items(),key=lambda x:x[1][0])[:300]:SCC_META_CACHE.pop(key,None)
@@ -99,7 +100,7 @@ def catalog():
      entry['matches']+=1
      if row.get('status')=='live':entry['live']+=1;live+=1
     CATALOG=result;CALENDAR=matches;CATALOG_AT=stamp;CATALOG_TOTAL=total;CATALOG_STATUS=200;CATALOG_STATE='ready'
-    print('CHOSPORT SCC customer calendar '+json.dumps({'http':200,'matches':total,'leagues':len(result),'live':live,'competitions':[{'id':v['id'],'name':v['name'],'country':v['country'],'matches':v['matches']} for v in result.values()]},ensure_ascii=False),flush=True)
+    print('CHOSPORT SCC customer calendar '+json.dumps({'http':200,'matches':total,'leagues':len(result),'live':live,'simulationAvailable':sum(isinstance(r.get('simulation'),dict) and r['simulation'].get('available') is True for r in rows),'competitions':[{'id':v['id'],'name':v['name'],'country':v['country'],'matches':v['matches']} for v in result.values()]},ensure_ascii=False),flush=True)
    except urllib.error.HTTPError as e:
     CATALOG_STATUS=e.code
     if e.code in (401,403):CATALOG={};CALENDAR={};CATALOG_AT=0;CATALOG_TOTAL=0
@@ -254,6 +255,10 @@ def verify_loop(port):
  while True:
   rows,state=catalog()
   HEALTH.update(verified=state=='ready',checks={'customerCalendar':{'ok':state=='ready','leagues':len(rows),'matches':CATALOG_TOTAL,'http':CATALOG_STATUS}})
+  if state=='ready':
+   fixtures,_=calendar_fixtures()
+   active=[f for f in fixtures if f['fixture']['status']['short'] in ('1H','2H','HT','ET','LIVE','P','BT')]
+   for f in active[:5]:scc_simulation(str(f['fixture']['id']))
   time.sleep(60)
 
 if __name__=='__main__':
