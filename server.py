@@ -74,8 +74,9 @@ def catalog():
  stamp=time.time();day=today_vn().isoformat()
  with CATALOG_LOCK:
   if CATALOG_DAY!=day:
-   CATALOG={};CALENDAR={};CATALOG_DAY=day;CATALOG_TRY=0;CATALOG_STATE='pending'
-  if SCC_KEY and stamp-CATALOG_TRY>=60:
+   CATALOG={};CALENDAR={};CATALOG_DAY=day;CATALOG_TRY=0;CATALOG_STATE='pending';CATALOG_TOTAL=0;CATALOG_STATUS=None;CATALOG_AT=0
+  retry_seconds=300 if CATALOG_STATUS in (401,403,429) else 60
+  if SCC_KEY and stamp-CATALOG_TRY>=retry_seconds:
    CATALOG_TRY=stamp
    try:
     rows=[];total=None;page=1
@@ -140,7 +141,7 @@ def frame_ancestors():
 
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
-  b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
+  b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def do_GET(self):
   global REMAINING
   u=urllib.parse.urlsplit(self.path)
@@ -150,7 +151,7 @@ class Handler(SimpleHTTPRequestHandler):
    b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://sportscore.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
   if u.path=='/api/competitions':
    rows,state=catalog();items=sorted(rows.values(),key=lambda x:(x['country'],x['name']))
-   return self.reply({'response':items,'results':len(items),'state':state,'complete':state=='ready','source':'SCC','scope':'customer-calendar','matches':CATALOG_TOTAL,'upstreamStatus':CATALOG_STATUS,'today':today_vn().isoformat()})
+   return self.reply({'response':items,'results':len(items),'state':state,'complete':state=='ready','source':'SCC','scope':'customer-calendar','matches':CATALOG_TOTAL,'upstreamStatus':CATALOG_STATUS,'retryAfter':300 if CATALOG_STATUS in (401,403,429) else 60,'today':today_vn().isoformat()})
   if u.path=='/api/streamcontrol/simulation':
    params=dict(urllib.parse.parse_qsl(u.query));return self.reply(scc_simulation(params.get('fixture','')))
   if u.path=='/api/xy':
