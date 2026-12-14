@@ -21,6 +21,24 @@ def stats_request(endpoint,params):
  return urllib.request.Request(SCC_BASE+'/api/v1/football/data/'+endpoint+'?'+urllib.parse.urlencode(params),headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
 SCC_META_LOCK=threading.Lock()
 SCC_META_CACHE={}
+def safe_widget(url):
+ if not isinstance(url,str) or len(url)>2048:return None
+ try:
+  u=urllib.parse.urlsplit(url)
+  if u.scheme!='https' or u.fragment:return None
+  p=urllib.parse.parse_qs(u.query,strict_parsing=True)
+  if any(len(v)!=1 for v in p.values()):return None
+  if u.netloc=='sportscore.com' and u.path=='/api/widget/tracker/' and set(p)=={'sport','id'} and p['sport']==['football'] and re.fullmatch(r'[A-Za-z0-9_-]{3,80}',p['id'][0]):return url
+  if u.netloc=='tv.animoo.io' and u.path=='/vi/3d/football' and set(p)=={'profile','uuid'} and all(re.fullmatch(r'[A-Za-z0-9_-]{3,80}',p[k][0]) for k in p):return url
+ except (ValueError,TypeError):pass
+ return None
+def widget_options(obj):
+ if not isinstance(obj,dict) or obj.get('available') is not True:return []
+ urls=[]
+ for u in (obj.get('url'),obj.get('simulation_3d'),obj.get('simulation_2d'),obj.get('fallback_url')):
+  u=safe_widget(u)
+  if u and u not in urls:urls.append(u)
+ return [{'url':u,'provider':'Animoo' if urllib.parse.urlsplit(u).netloc=='tv.animoo.io' else 'SportScore','type':'3D' if urllib.parse.urlsplit(u).netloc=='tv.animoo.io' else '2D'} for u in urls]
 def scc_match_part(fid,part):
  if not SCC_KEY:return {'available':False,'reason':'scc_not_configured'}
  if not re.fullmatch(r'\d{1,9}',str(fid)) or part not in ('simulation','tracking'):return {'available':False,'reason':'invalid_request'}
@@ -34,9 +52,8 @@ def scc_match_part(fid,part):
    with urllib.request.urlopen(req,timeout=12) as res:obj=json.load(res)
    if not isinstance(obj,dict):raise ValueError('invalid response')
    if part=='simulation':
-    url=obj.get('url')
-    valid=bool(obj.get('available') and isinstance(url,str) and re.fullmatch(r'https://sportscore\.com/api/widget/tracker/\?sport=football&id=[A-Za-z0-9_-]{3,80}',url))
-    out={'available':valid,'url':url if valid else None,'provider':'SportScore' if valid else None,'attribution':obj.get('attribution') if valid else None,'reason':None if valid else 'simulation_unavailable','mappingStatus':obj.get('status')}
+    options=widget_options(obj);first=options[0] if options else {}
+    out={'available':bool(options),'url':first.get('url'),'provider':first.get('provider'),'options':options,'reason':None if options else 'simulation_unavailable','mappingStatus':obj.get('status')}
    else:
     # SCC tracking currently returns no coordinate contract beyond availability/null.
     out={'available':False,'ball_coordinates':None,'player_coordinates':None,'reason':'tracking_not_supported' if not obj.get('available') else 'coordinate_contract_unverified'}
@@ -68,7 +85,7 @@ def normalized_match(row):
  stamp=datetime.fromisoformat(row['kickoff'].replace('Z','+00:00'))
  if stamp.tzinfo is None:raise ValueError('missing timezone')
  short=row.get('provider_status') or {'live':'LIVE','scheduled':'NS','finished':'FT','postponed':'PST','suspended':'SUSP','cancelled':'CANC'}.get(row.get('status'),'TBD')
- return {'fixture':{'id':fid,'date':stamp.astimezone(VN).isoformat(),'status':{'short':short,'long':STATUS_NAMES.get(short,short),'elapsed':row.get('minute'),'extra':row.get('extra_minute')},'venue':row.get('venue') or {},'referee':row.get('referee')},'league':l,'teams':{'home':h,'away':a},'goals':row.get('score') or {'home':None,'away':None},'score':row.get('period_scores') or {}}
+ return {'fixture':{'id':fid,'date':stamp.astimezone(VN).isoformat(),'status':{'short':short,'long':STATUS_NAMES.get(short,short),'elapsed':row.get('minute'),'extra':row.get('extra_minute')},'venue':row.get('venue') or {},'referee':row.get('referee')},'league':l,'teams':{'home':h,'away':a},'goals':row.get('score') or {'home':None,'away':None},'score':row.get('period_scores') or {},'simulation':{'available':bool(widget_options(row.get('simulation'))),'types':list(dict.fromkeys(x['type'] for x in widget_options(row.get('simulation'))))}}
 def catalog():
  global CATALOG,CALENDAR,CATALOG_AT,CATALOG_TRY,CATALOG_DAY,CATALOG_STATE,CATALOG_STATUS,CATALOG_TOTAL
  stamp=time.time();day=today_vn().isoformat()
@@ -148,7 +165,12 @@ class Handler(SimpleHTTPRequestHandler):
   if u.path=='/api/status':return self.reply({'configured':bool(SCC_KEY),'mode':'scc-only','statisticsSource':'Stream Control Center','trackingSource':'Stream Control Center','directProviderFallback':False,'dailyProcessLimit':LIMIT,'dataHealth':HEALTH,'today':today_vn().isoformat(),'season':current_season(),'from':season_start().isoformat(),'to':season_end().isoformat()})
 
   if u.path=='/animation' or re.fullmatch(r'/embed(?:/(?:full|live|stats|timeline|score))?/\d{1,9}',u.path):
-   b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://sportscore.com; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+   b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://sportscore.com https://tv.animoo.io; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+  if u.path=='/api/portal':
+   rows,state=catalog()
+   with CATALOG_LOCK:
+    items=list(CALENDAR.values()) if rows and state in ('ready','stale') else []
+   return self.reply({'response':items,'competitions':list(rows.values()),'state':state,'today':today_vn().isoformat(),'upstreamStatus':CATALOG_STATUS,'updatedAt':CATALOG_AT,'retryAfter':300 if CATALOG_STATUS in (401,403,429) else 60})
   if u.path=='/api/competitions':
    rows,state=catalog();items=sorted(rows.values(),key=lambda x:(x['country'],x['name']))
    return self.reply({'response':items,'results':len(items),'state':state,'complete':state=='ready','source':'SCC','scope':'customer-calendar','matches':CATALOG_TOTAL,'upstreamStatus':CATALOG_STATUS,'retryAfter':300 if CATALOG_STATUS in (401,403,429) else 60,'today':today_vn().isoformat()})
@@ -169,7 +191,7 @@ class Handler(SimpleHTTPRequestHandler):
    params=dict(urllib.parse.parse_qsl(u.query));return self.reply(scc_match_part(params.get('fixture',''),'tracking'))
   if not u.path.startswith('/api/'):
    if u.path not in ('/','/index.html'):return self.reply({'error':'Not found'},404)
-   b=Path('index.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+   b=Path('portal.html' if u.path=='/' else 'index.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
   ep=u.path[5:];params=dict(urllib.parse.parse_qsl(u.query));allowed=RULES.get(ep)
   if len(u.query)>180 or ep not in {'fixtures','fixtures/statistics','fixtures/events','fixtures/lineups','fixtures/players','fixtures/headtohead','standings','teams','teams/statistics','players','players/squads','players/topscorers','players/topassists','players/topyellowcards','players/topredcards','injuries','predictions','odds','coachs','transfers'}:return self.reply({'error':'Endpoint không khả dụng'},400)
   for k,v in params.items():
