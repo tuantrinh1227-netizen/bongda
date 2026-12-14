@@ -166,6 +166,31 @@ class Handler(SimpleHTTPRequestHandler):
 
   if u.path=='/animation' or re.fullmatch(r'/embed(?:/(?:full|live|stats|timeline|score))?/\d{1,9}',u.path):
    b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://sportscore.com https://tv.animoo.io; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+  if u.path=='/api/match-part':
+   p=dict(urllib.parse.parse_qsl(u.query));fid=p.get('fixture','');part=p.get('part','')
+   if not re.fullmatch(r'\d{1,9}',fid) or part not in {'events','statistics','lineups','players','head-to-head','injuries','predictions','odds'}:return self.reply({'error':'Tham số không hợp lệ'},400)
+   if not cached_fixture(fid):return self.reply({'error':'Trận không thuộc lịch SCC'},404)
+   k=('match-part',fid,part);stamp=time.time()
+   with LOCK:
+    old=CACHE.get(k)
+    if old and stamp-old[0]<(30 if old[1].get('pending') or old[1].get('stale') else 60):return self.reply(old[1])
+    while CALLS and stamp-CALLS[0]>=86400:CALLS.popleft()
+    if len(CALLS)>=LIMIT or sum(stamp-x<60 for x in CALLS)>=40:return self.reply({'error':'Đang giới hạn tần suất cập nhật'},429)
+    CALLS.append(stamp)
+    try:
+     req=urllib.request.Request(SCC_BASE+'/api/v1/football/matches/af-'+fid+'/'+part,headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+     with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
+     payload=obj.get('data') or {};data=payload.get('response',[])
+     if not isinstance(data,list):data=[data] if isinstance(data,dict) else []
+     pending=bool(obj.get('pending') or obj.get('error') or payload.get('errors'))
+     out={'response':data,'pending':pending,'stale':bool(obj.get('stale')),'complete':bool(obj.get('complete')),'source':'SCC'}
+     CACHE[k]=(stamp,out)
+     if len(CACHE)>4000:
+      for key,_ in sorted(CACHE.items(),key=lambda x:x[1][0])[:500]:CACHE.pop(key,None)
+     print('CHOSPORT match-part '+json.dumps({'fixture':fid,'part':part,'results':len(data),'pending':pending,'stale':out['stale']}),flush=True)
+     return self.reply(out)
+    except urllib.error.HTTPError as e:return self.reply({'error':'SCC chưa cung cấp dữ liệu','upstreamStatus':e.code},403 if e.code==403 else 503)
+    except Exception:return self.reply({'error':'SCC tạm thời chưa khả dụng'},503)
   if u.path=='/api/portal':
    rows,state=catalog()
    with CATALOG_LOCK:
