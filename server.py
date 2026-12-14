@@ -170,7 +170,7 @@ class Handler(SimpleHTTPRequestHandler):
    p=dict(urllib.parse.parse_qsl(u.query));fid=p.get('fixture','');part=p.get('part','')
    if not re.fullmatch(r'\d{1,9}',fid) or part not in {'events','statistics','lineups','players','head-to-head','injuries','predictions','odds'}:return self.reply({'error':'Tham số không hợp lệ'},400)
    if not cached_fixture(fid):return self.reply({'error':'Trận không thuộc lịch SCC'},404)
-   k=('match-part',fid,part);stamp=time.time()
+   k=('match-part',(fid,part));stamp=time.time()
    with LOCK:
     old=CACHE.get(k)
     if old and stamp-old[0]<(30 if old[1].get('pending') or old[1].get('stale') else 60):return self.reply(old[1])
