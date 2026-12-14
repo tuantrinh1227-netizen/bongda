@@ -21,7 +21,8 @@ const urlOk=x=>typeof x==='string'&&/^https:\/\/[a-z0-9.-]+(?:\/|$)/i.test(x);
 const logo=(x,cls='logo')=>urlOk(x)?'<img class="'+cls+'" loading="lazy" src="'+E(x)+'" alt="" onerror="this.style.visibility=\'hidden\'">':'<span class="'+cls+' blank">⚽</span>';
 const leagueName=l=>l.id===39?'Ngoại hạng Anh':l.name;
 const link=f=>'/?match='+Number(f.fixture.id);
-const rank=(a,b)=>Number(isLive(b))-Number(isLive(a))||Number(hasSim(b))-Number(hasSim(a))||Date.parse(a.fixture.date)-Date.parse(b.fixture.date);
+const kickoff=f=>{const t=Date.parse(f.fixture.date);return Number.isFinite(t)?t:Number.MAX_SAFE_INTEGER};
+const rank=(a,b)=>kickoff(a)-kickoff(b)||Number(a.fixture.id)-Number(b.fixture.id);
 const matches=()=>rows.filter(f=>(!leagueId||f.league.id===leagueId)&&(!query||[teamName(f),f.league.name,f.league.country,leagueName(f.league)].join(' ').toLowerCase().includes(query)));
 const blank=x=>'<div class="empty">'+E(x)+'</div>';
 function card(f){return '<a class="match" href="'+link(f)+'"><div class="match-head"><span class="comp">'+(urlOk(f.league.logo)?'<img src="'+E(f.league.logo)+'" alt="">':'')+E(leagueName(f.league))+'</span><span class="'+(isLive(f)?'live-tag':'')+'">'+E(isLive(f)?'● LIVE · '+status(f):time(f))+'</span></div><div class="match-body"><div class="team">'+logo(f.teams.home.logo)+E(f.teams.home.name)+'</div><div><div class="score">'+E(score(f))+'</div><div class="clock">'+E(status(f))+'</div></div><div class="team">'+logo(f.teams.away.logo)+E(f.teams.away.name)+'</div></div><div class="card-footer"><span>'+E(hasSim(f)?'Có mô phỏng':isLive(f)?'Chưa có mô phỏng':'Lịch thi đấu')+'</span><span class="action '+(hasSim(f)?'':'secondary')+'">'+(hasSim(f)?'▶ Mô phỏng':'Chi tiết')+'</span></div></a>'}
