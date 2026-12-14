@@ -134,6 +134,9 @@ def calendar_fixtures(params=None):
  if not rows:return [],state
  with CATALOG_LOCK:
   return [v for v in CALENDAR.values() if (not params.get('league') or str(v['league']['id'])==params['league']) and (not params.get('id') or str(v['fixture']['id'])==params['id'])],state
+def visible_schedule_match(f,day):
+ fixture=f['fixture']
+ return fixture['date'][:10]>=day and fixture['status']['short'] not in ('FT','AET','PEN','CANC','ABD','AWD','WO')
 def fixture_valid(f,params=None,rows=None):
  l=f.get('league') or {};params=params or {}
  if rows is None:rows,_=catalog()
@@ -250,6 +253,9 @@ class Handler(SimpleHTTPRequestHandler):
    return self.reply({'response':rows,'results':len(rows),'note':'Chỉ đối đầu đã kết thúc trong mùa hiện tại'},200)
   if ep=='fixtures':
    rows,state=calendar_fixtures(params)
+   if not params.get('id'):
+    day=today_vn().isoformat()
+    rows=sorted((f for f in rows if visible_schedule_match(f,day)),key=lambda f:(f['fixture']['date'],f['fixture']['id']))
    if state not in ('ready','stale'):return self.reply({'error':'Lịch SCC chưa khả dụng','upstreamStatus':CATALOG_STATUS},503)
    with LOCK:
     for f in rows:TEAMS.update(str(t['id']) for t in f['teams'].values() if t.get('id'))
