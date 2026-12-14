@@ -194,6 +194,32 @@ class Handler(SimpleHTTPRequestHandler):
      return self.reply(out)
     except urllib.error.HTTPError as e:return self.reply({'error':'SCC chưa cung cấp dữ liệu','upstreamStatus':e.code},403 if e.code==403 else 503)
     except Exception:return self.reply({'error':'SCC tạm thời chưa khả dụng'},503)
+  if u.path=='/api/match-status':
+   fid=dict(urllib.parse.parse_qsl(u.query)).get('fixture','')
+   if not re.fullmatch(r'\d{1,9}',fid):return self.reply({'error':'Mã trận không hợp lệ'},400)
+   fixture=cached_fixture(fid)
+   if fixture:return self.reply({'response':fixture,'state':'current'})
+   if CATALOG_STATE!='ready':return self.reply({'error':'Lịch thi đấu tạm thời chưa khả dụng'},503)
+   key=('match-status',(fid,));stamp=time.time()
+   with LOCK:
+    old=CACHE.get(key)
+    if old and stamp-old[0]<120:return self.reply(old[1])
+    while CALLS and stamp-CALLS[0]>=86400:CALLS.popleft()
+    if len(CALLS)>=LIMIT or sum(stamp-x<60 for x in CALLS)>=40:return self.reply({'error':'Đang giới hạn tần suất cập nhật'},429)
+    CALLS.append(stamp)
+    try:
+     req=urllib.request.Request(SCC_BASE+'/api/v1/football/matches/af-'+fid,headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+     with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
+     fixture=normalized_match(obj)
+     if str(fixture['fixture']['id'])!=fid:raise ValueError('mismatched fixture')
+     out={'response':fixture,'state':'outside_calendar'}
+     if len(CACHE)>4000:
+      for k,_ in sorted(CACHE.items(),key=lambda x:x[1][0])[:500]:CACHE.pop(k,None)
+     CACHE[key]=(stamp,out)
+     print('CHOSPORT direct match-status '+json.dumps({'fixture':fid,'status':fixture['fixture']['status']['short']}),flush=True)
+     return self.reply(out)
+    except urllib.error.HTTPError as e:return self.reply({'error':'Trận không khả dụng','upstreamStatus':e.code},404 if e.code==404 else 503)
+    except Exception:return self.reply({'error':'Không thể kiểm tra trạng thái trận'},503)
   if u.path=='/api/portal':
    rows,state=catalog()
    with CATALOG_LOCK:
