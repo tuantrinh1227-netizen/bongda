@@ -163,6 +163,11 @@ def frame_ancestors():
 COURTS={'basketball':('matches','events','statistics/live','m3u8/live'),'volleyball':('events',)}
 COURT_LOCKS={k:threading.Lock() for k in COURTS}
 COURT_CACHE={}
+def court_logo(row,side):
+ obj=row.get(side+'_team') or row.get(side)
+ value=(obj.get('logo') or obj.get('image') if isinstance(obj,dict) else None) or row.get(side+'_logo') or row.get(side+'_team_logo')
+ if isinstance(value,str) and len(value)<2048 and re.match(r'^https://[a-zA-Z0-9.-]+/',value):return value
+ return None
 def court_event(row,sport):
  if row.get('sport') and row['sport']!=sport:return
  def name(v):
@@ -189,7 +194,7 @@ def court_event(row,sport):
  score=pair(row.get('score') or row.get('scores') or row)
  parts=row.get('sets' if sport=='volleyball' else 'quarters') or []
  series=[pair(v) for v in parts[:12]] if isinstance(parts,list) else []
- return {'fixture':{'id':mid,'date':dt.isoformat(),'status':{'short':short}},'teams':{'home':{'name':home},'away':{'name':away}},'league':{'name':league,'id':league},'goals':score,'periods':[v for v in series if v and None not in v.values()]}
+ return {'fixture':{'id':mid,'date':dt.isoformat(),'status':{'short':short}},'teams':{'home':{'name':home,'logo':court_logo(row,'home')},'away':{'name':away,'logo':court_logo(row,'away')}},'league':{'name':league,'id':league,'logo':court_logo(row,'league')},'goals':score,'periods':[v for v in series if v and None not in v.values()]}
 def court_fetch(sport):
  codes=[];success=False;invalid=False;merged={};identities={};counts={}
  for route in COURTS[sport]:
@@ -221,6 +226,8 @@ def court_fetch(sport):
     primary=identities.setdefault(token,mid)
     prev=merged.setdefault(primary,f)
     if prev['fixture']['status']['short']=='NS':prev['fixture']['status']=f['fixture']['status']
+    for obj,src in [(prev['league'],f['league'])]+[(prev['teams'][j],f['teams'][j]) for j in ('home','away')]:
+     if not obj.get('logo'):obj['logo']=src.get('logo')
     if not prev['periods']:prev['periods']=f['periods']
     for side in ('home','away'):
      if prev['goals'].get(side) is None and f['goals'].get(side) is not None:prev['goals'][side]=f['goals'][side]
