@@ -160,7 +160,7 @@ def frame_ancestors():
 
 
 # Public scoreboard projection. Never return upstream headers, raw events or streams.
-COURTS={'basketball':('events','statistics/live','m3u8/live'),'volleyball':('events',)}
+COURTS={'basketball':('matches','events','statistics/live','m3u8/live'),'volleyball':('events',)}
 COURT_LOCKS={k:threading.Lock() for k in COURTS}
 COURT_CACHE={}
 def court_event(row,sport):
@@ -179,7 +179,6 @@ def court_event(row,sport):
  dt=dt.astimezone(VN)
  code=str(row.get('status') or '').lower()
  short={'live':'LIVE','playing':'LIVE','ongoing':'LIVE','in_progress':'LIVE','inplay':'LIVE','finished':'FT','ended':'FT','completed':'FT','ft':'FT','cancelled':'CANC','postponed':'PST'}.get(code,'NS')
- if dt.date()<today_vn()-timedelta(days=3) or (short=='NS' and dt.date()<today_vn()):return
  league=name(row.get('league')) or ('Bóng rổ' if sport=='basketball' else 'Bóng chuyền')
  def points(v):
   if isinstance(v,dict):v=v.get('total')
@@ -192,11 +191,11 @@ def court_event(row,sport):
  series=[pair(v) for v in parts[:12]] if isinstance(parts,list) else []
  return {'fixture':{'id':mid,'date':dt.isoformat(),'status':{'short':short}},'teams':{'home':{'name':home},'away':{'name':away}},'league':{'name':league,'id':league},'goals':score,'periods':[v for v in series if v and None not in v.values()]}
 def court_fetch(sport):
- codes=[];success=False;invalid=False
+ codes=[];success=False;invalid=False;merged={};identities={};counts={}
  for route in COURTS[sport]:
   items={};cursor='';seen=set()
   try:
-   for page in range(1,21):
+   for page in range(1,10001):
     params={'limit':200}
     if route!='events':params['page']=page
     elif cursor:params['after']=cursor
@@ -209,18 +208,32 @@ def court_fetch(sport):
       event=court_event(row,sport)
       if event:items[event['fixture']['id']]=event
      except (ValueError,TypeError,AttributeError,OverflowError,OSError):invalid=True
-    if len(raw)<200:break
     if route=='events':
+     if len(raw)<200:break
      cursor=raw[-1].get('event_id')
      if not cursor or cursor in seen:raise ValueError()
      seen.add(cursor)
-    elif page*200>=int(body.get('total',page*200)):break
+    elif not raw or page*200>=int(body.get('total',page*200)):break
    success=True
-   if items:return sorted(items.values(),key=lambda f:f['fixture']['date']),200
+   counts[route]=len(items)
+   for mid,f in items.items():
+    token=(f['fixture']['date'],*(re.sub(r'\W+','',f['teams'][j]['name'].casefold()) for j in ('home','away')))
+    primary=identities.setdefault(token,mid)
+    prev=merged.setdefault(primary,f)
+    if prev['fixture']['status']['short']=='NS':prev['fixture']['status']=f['fixture']['status']
+    if not prev['periods']:prev['periods']=f['periods']
+    for side in ('home','away'):
+     if prev['goals'].get(side) is None and f['goals'].get(side) is not None:prev['goals'][side]=f['goals'][side]
   except urllib.error.HTTPError as e:
-   if e.code in (401,429):return [],e.code
+   counts[route]='HTTP '+str(e.code)
+   if e.code==401:return [],401
+   if e.code==429:
+    if merged:break
+    return [],429
    codes.append(e.code)
   except Exception:codes.append(503)
+ print('ChoSport coverage',sport,counts,'unique',len(merged),flush=True)
+ if merged:return sorted(merged.values(),key=lambda f:f['fixture']['date']),200
  if success and not invalid:return [],200
  return [],403 if codes and all(c==403 for c in codes) else 503
 def court_data(sport):
