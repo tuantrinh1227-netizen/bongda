@@ -159,6 +159,82 @@ def frame_ancestors():
  return "'self'"+(' '+' '.join(allowed) if allowed else '')
 
 
+# Public scoreboard projection. Never return upstream headers, raw events or streams.
+COURTS={'basketball':('events','statistics/live','m3u8/live'),'volleyball':('events',)}
+COURT_LOCKS={k:threading.Lock() for k in COURTS}
+COURT_CACHE={}
+def court_event(row,sport):
+ if row.get('sport') and row['sport']!=sport:return
+ def name(v):
+  if isinstance(v,dict):v=v.get('name')
+  return str(v or '').strip()[:140]
+ home=name(row.get('home_team') or row.get('home'))
+ away=name(row.get('away_team') or row.get('away'))
+ mid=name(row.get('event_id') or row.get('match_id') or row.get('id'))
+ if not home or not away or not mid:return
+ start=row.get('kickoff') or row.get('start_time')
+ if isinstance(start,(int,float)):dt=datetime.fromtimestamp(start/1000 if start>1e11 else start,VN)
+ else:dt=datetime.fromisoformat(str(start).replace('Z','+00:00'))
+ if dt.tzinfo is None:dt=dt.replace(tzinfo=VN)
+ dt=dt.astimezone(VN)
+ code=str(row.get('status') or '').lower()
+ short={'live':'LIVE','playing':'LIVE','ongoing':'LIVE','in_progress':'LIVE','inplay':'LIVE','finished':'FT','ended':'FT','completed':'FT','ft':'FT','cancelled':'CANC','postponed':'PST'}.get(code,'NS')
+ if dt.date()<today_vn()-timedelta(days=3) or (short=='NS' and dt.date()<today_vn()):return
+ league=name(row.get('league')) or ('Bóng rổ' if sport=='basketball' else 'Bóng chuyền')
+ def points(v):
+  if isinstance(v,dict):v=v.get('total')
+  return int(v) if re.fullmatch(r'\d{1,3}',str(v)) else None
+ def pair(v):
+  if not isinstance(v,dict):return {}
+  return {side:points(v.get(side,v.get(side+'_score'))) for side in ('home','away')}
+ score=pair(row.get('score') or row.get('scores') or row)
+ parts=row.get('sets' if sport=='volleyball' else 'quarters') or []
+ series=[pair(v) for v in parts[:12]] if isinstance(parts,list) else []
+ return {'fixture':{'id':mid,'date':dt.isoformat(),'status':{'short':short}},'teams':{'home':{'name':home},'away':{'name':away}},'league':{'name':league,'id':league},'goals':score,'periods':[v for v in series if v and None not in v.values()]}
+def court_fetch(sport):
+ codes=[];success=False;invalid=False
+ for route in COURTS[sport]:
+  items={};cursor='';seen=set()
+  try:
+   for page in range(1,21):
+    params={'limit':200}
+    if route!='events':params['page']=page
+    elif cursor:params['after']=cursor
+    req=urllib.request.Request(SCC_BASE+'/api/v1/'+sport+'/'+route+'?'+urllib.parse.urlencode(params),headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+    with urllib.request.urlopen(req,timeout=9) as res:body=json.load(res)
+    raw=body if isinstance(body,list) else body.get('items',body.get('response'))
+    if not isinstance(raw,list):raise ValueError()
+    for row in raw:
+     try:
+      event=court_event(row,sport)
+      if event:items[event['fixture']['id']]=event
+     except (ValueError,TypeError,AttributeError,OverflowError,OSError):invalid=True
+    if len(raw)<200:break
+    if route=='events':
+     cursor=raw[-1].get('event_id')
+     if not cursor or cursor in seen:raise ValueError()
+     seen.add(cursor)
+    elif page*200>=int(body.get('total',page*200)):break
+   success=True
+   if items:return sorted(items.values(),key=lambda f:f['fixture']['date']),200
+  except urllib.error.HTTPError as e:
+   if e.code in (401,429):return [],e.code
+   codes.append(e.code)
+  except Exception:codes.append(503)
+ if success and not invalid:return [],200
+ return [],403 if codes and all(c==403 for c in codes) else 503
+def court_data(sport):
+ with COURT_LOCKS[sport]:
+  now=time.time()
+  old=COURT_CACHE.get(sport)
+  if old and old[0]>now:return old[1]
+  items,status=court_fetch(sport) if SCC_KEY else ([],401)
+  result={'response':items,'state':'ready' if status==200 else 'pending','upstreamStatus':status,'updatedAt':now}
+  if status>=500 and old and old[1]['response'] and now-old[1]['updatedAt']<180:
+   result=dict(old[1],state='stale',upstreamStatus=status)
+  COURT_CACHE[sport]=(time.time()+(300 if status in (401,403,429) else 60),result)
+  return result
+
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
@@ -220,6 +296,8 @@ class Handler(SimpleHTTPRequestHandler):
      return self.reply(out)
     except urllib.error.HTTPError as e:return self.reply({'error':'Trận không khả dụng','upstreamStatus':e.code},404 if e.code==404 else 503)
     except Exception:return self.reply({'error':'Không thể kiểm tra trạng thái trận'},503)
+  if u.path in ('/api/arena/basketball','/api/arena/volleyball'):
+   return self.reply(court_data(u.path.rsplit('/',1)[1]))
   if u.path=='/api/portal':
    rows,state=catalog()
    with CATALOG_LOCK:
@@ -346,3 +424,4 @@ if __name__=='__main__':
  server=ThreadingHTTPServer(('0.0.0.0',port),Handler)
  threading.Thread(target=verify_loop,args=(port,),daemon=True).start()
  server.serve_forever()
+
