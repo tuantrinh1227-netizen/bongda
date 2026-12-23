@@ -91,7 +91,7 @@ groups.forEach((m,dt)=>{
 if(allDays)html+='<div class="daytitle">'+new Date(dt+'T00:00:00Z').toLocaleDateString('vi-VN',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric',timeZone:'UTC'})+' · '+Array.from(m.values()).reduce((n,v)=>n+v.length,0)+' trận</div>'
 m.forEach((a,l)=>{let n=ls[l],k=Number(dt.replaceAll('-',''))*100000+l
 html+='<div class="box">'+btn(flag(l)+n+'<span class="push muted">'+a.length+' trận　'+(fold.has(k)?'⌄':'⌃')+'</span>','fold.has('+k+')?fold.delete('+k+'):fold.add('+k+');draw()',false,'league')
-if(!fold.has(k))for(let i of a){let live=state(i)==1,sc=score(i),color=live?'live':'',marked=saved.has(key(i));html+='<div class="line '+(chosen==i?'picked':'')+'">'+btn('<span class="time '+color+'">'+(live?'• ':'')+time(i)+'</span><span class="teams">'+g[i].slice(1).map((n,j)=>'<span class="club">'+crest(fixtures[i].teams[j?'away':'home'])+n+'<span class="push '+color+'">'+sc[j]+'</span></span>').join('')+'</span><span class="stats">'+svg('M5 20V11M11 20V4M17 20V8',17)+'</span>',!sport?'location.href=\'/?match='+Number(fixtures[i].fixture.id)+'\'':'chosen='+i+';tab=0;draw();document.querySelector(\'aside\').classList.add(\'open\')',false,'match')+btn(star(marked),'toggle('+i+')',false,'star '+(marked?'gold':''))+'</div>'}
+if(!fold.has(k))for(let i of a){let live=state(i)==1,sc=score(i),color=live?'live':'',marked=saved.has(key(i));html+='<div class="line '+(chosen==i?'picked':'')+'">'+btn('<span class="time '+color+'">'+(live?'• ':'')+time(i)+'</span><span class="teams">'+g[i].slice(1).map((n,j)=>'<span class="club">'+crest(fixtures[i].teams[j?'away':'home'])+n+'<span class="push '+color+'">'+sc[j]+'</span></span>').join('')+'</span><span class="stats">'+svg('M5 20V11M11 20V4M17 20V8',17)+'</span>','goMatch('+i+')',false,'match')+btn(star(marked),'toggle('+i+')',false,'star '+(marked?'gold':''))+'</div>'}
 html+='</div>'})})
 $('#list').innerHTML=html+(notice?'<div class="box hint">'+notice+'</div>':'')+(ids.length||notice?'':'<div class="box empty">Không có trận phù hợp.<br><br><button style="margin:auto;color:#145dec" onclick="showAll()">Xem toàn bộ lịch</button></div>')
 document.querySelectorAll('.star').forEach(b=>b.setAttribute('aria-label','Yêu thích'))
@@ -102,8 +102,21 @@ function detail(){
  a.innerHTML=sport?'':'<div class="box hint"><b>Trung tâm bóng đá</b><a href="/?view=home">Lịch thi đấu và mô phỏng →</a></div>'
  if(!f){a.classList.remove('open');return}
  let [n,x,y]=games[sport][chosen],sc=score(chosen),parts=f.periods||[]
- let more=!sport?'<a href="/?match='+Number(f.fixture.id)+'">Chi tiết trận đấu và thống kê →</a>':parts.length?'<table><tr><th>'+(sport===2?'Set':'Hiệp')+'</th><th>'+x+'</th><th>'+y+'</th></tr>'+parts.map((p,i)=>'<tr><td>'+(i+1)+'</td><td>'+p.home+'</td><td>'+p.away+'</td></tr>').join('')+'</table>':sc.includes('–')?'Chưa có dữ liệu điểm số.':'Chưa có điểm từng '+(sport===2?'set.':'hiệp.')
- a.innerHTML='<div class="box"><div class="hero">'+field+'<button class="close" aria-label="Đóng" onclick="this.closest(\'aside\').classList.remove(\'open\')">×</button><small>'+crest(f.league,21)+' '+leagues[sport][n]+' · '+new Date(f.fixture.date).toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})+'</small><div class="score"><div>'+crest(f.teams.home,56)+'<b>'+x+'</b></div><div class="num">'+sc.join(' : ')+'</div><div>'+crest(f.teams.away,56)+'<b>'+y+'</b></div></div><span class="status" style="'+(state(chosen)==1?'':'background:#315688')+'">'+time(chosen)+'</span></div><div class="hint">'+more+'</div></div>'+a.innerHTML
+ let more=!sport?'<button style="color:#145dec" onclick="goMatch('+chosen+')">Chi tiết trận đấu và thống kê →</button>':parts.length?'<table><tr><th>'+(sport===2?'Set':'Hiệp')+'</th><th>'+x+'</th><th>'+y+'</th></tr>'+parts.map((p,i)=>'<tr><td>'+(i+1)+'</td><td>'+p.home+'</td><td>'+p.away+'</td></tr>').join('')+'</table>':sc.includes('–')?'Chưa có dữ liệu điểm số.':'Chưa có điểm từng '+(sport===2?'set.':'hiệp.')
+ a.innerHTML='<div class="box"><div class="hero">'+field+'<button class="close" aria-label="Đóng" onclick="this.closest(\'aside\').classList.remove(\'open\')">×</button><small>'+crest(f.league,21)+' '+leagues[sport][n]+' · '+new Date(f.fixture.date).toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'})+'</small><div class="score"><div>'+crest(f.teams.home,56)+'<b>'+x+'</b></div><div class="num">'+sc.join(' : ')+'</div><div>'+crest(f.teams.away,56)+'<b>'+y+'</b></div></div><span class="status" style="'+(state(chosen)==1?'':'background:#315688')+'">'+time(chosen)+'</span></div><div class="hint">'+more+(sport?'<button style="color:#145dec;margin-top:10px" onclick="goMatch('+chosen+')">Chi tiết trận đấu →</button>':'')+'</div></div>'+a.innerHTML
+}
+function goMatch(i){
+ const query=new URLSearchParams({match:fixtures[i].fixture.id})
+ if(sport)query.set('sport',sport===1?'basketball':'volleyball')
+ const back=new URLSearchParams({sport:['football','basketball','volleyball'][sport],on:allDays?'all':date(day).toISOString().slice(0,10)})
+ query.set('on',back.get('on'));history.replaceState(null,'','/?'+back);location.href='/?'+query
+}
+const params=new URLSearchParams(location.search)
+sport=Math.max(0,['football','basketball','volleyball'].indexOf(params.get('sport')))
+const selected=params.get('on')
+if(selected==='all')allDays=true
+else if(/^\d{4}-\d\d-\d\d$/.test(selected)&&Number.isFinite(Date.parse(selected))){
+ day=Math.round((Date.parse(selected)-date(0).getTime())/86400000);weekStart=-1+7*Math.floor((day+1)/7)
 }
 $('input').oninput=draw;document.onkeydown=e=>{if(e.key=='Escape')$('aside').classList.remove('open')};refresh();setInterval(()=>{if(!document.hidden)refresh()},60000)
 </script></html>
