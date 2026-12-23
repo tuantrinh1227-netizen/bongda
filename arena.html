@@ -5,41 +5,53 @@
 @media(max-width:810px){main{display:block}.bar{flex-wrap:wrap;height:auto;padding-top:12px}.logo{font-size:21px}.search{padding:8px}input{width:105px;font-size:12px}nav{order:4;width:100%;justify-content:space-around;height:46px;gap:0}nav button{font-size:13px;gap:5px;padding:0 4px}.top h1{font-size:20px}.top{margin:18px auto}.top small{font-size:10px}.sidebar{margin-bottom:10px}.filters button{font-size:12px;padding:9px 7px;gap:4px}.filters,.dates{padding:6px;gap:1px}.dates button,.dates small{font-size:11px}.club{font-size:13px;gap:6px}.teams{padding:0 6px}.star{padding:10px}.match{gap:4px}.time{width:18%}aside{display:none}aside.open{display:block;position:fixed;inset:0;background:#0e203799;z-index:3;overflow:auto;padding-top:8vh}aside .box{max-width:440px;margin:auto}.close{display:block;position:absolute;right:6px;top:5px;color:white;font-size:24px}.close:hover{background:none}.picked{background:white;box-shadow:none!important}.stats{display:none}}
 .side{max-height:65vh;overflow:auto}.hint a{color:#145dec;text-decoration:none}.top{flex-wrap:wrap}</style>
 <header><div class="bar"><div class="logo"><svg width="37" height="34" viewBox="0 0 40 34"><path fill="#145dec" d="M12 2h25l-6 9H16l-7 11H0zM0 25h25l-6 8H7z"/><path fill="#42bdff" d="M18 14h12l-5 8H13z"/></svg>Cho<span>Sport</span></div><nav></nav><label class="search"><svg width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><circle cx="7" cy="7" r="6"/><path d="M12 12l5 5"/></svg><input placeholder="Tìm đội, giải đấu..." type="search"></label><button class="fav" onclick="fav=!fav;draw()"></button></div></header>
-<div class="top"><h1>Lịch thi đấu</h1><small>Giờ Việt Nam · SCC</small></div>
+<div class="top"><h1>Lịch thi đấu</h1><small>Giờ Việt Nam</small></div>
 <main><section class="sidebar"></section><section id="list"></section><aside></aside></main>
 <script>
 const $=x=>document.querySelector(x),sports=['Bóng đá','Bóng rổ','Bóng chuyền'],icons=['M12 7l5 4-2 5H9l-2-5zM12 7V2M7 11L2 9m15 2 5-2M9 16l-3 4m9-4 3 4','M2 12h20M12 2v20M5 5q10 7 0 14M19 5Q9 12 19 19','M12 12Q8 7 11 2M12 12q6-2 10 3M12 12q0 5-8 6M6 4q-2 5 1 12M16 3l-1 8M9 21q4-1 8-7'],svg=(d,n=20,f='none')=>'<svg width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="'+f+'" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="'+d+'"/></svg>',ball=i=>svg('M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0'+icons[i],21),star=a=>svg('M12 2l3 6.5 7 1-5 5 1 7-6-3.4-6 3.4 1-7-5-5 7-1Z',19,a?'#ffbf23':'none')
-const leagues=[
-['Premier League','La Liga','Serie A','Bundesliga','Ligue 1','V.League 1','Champions League'],
-['NBA','EuroLeague','Liga ACB','B.League','KBL','NBL'],
-['VĐQG Việt Nam','PlusLiga','SuperLega','SV.League','Sultanlar Ligi','VNL']],
-flags=[['🏴󠁧󠁢󠁥󠁮󠁧󠁿','🇪🇸','🇮🇹','🇩🇪','🇫🇷','🇻🇳','🇪🇺'],['🇺🇸','🇪🇺','🇪🇸','🇯🇵','🇰🇷','🇦🇺'],['🇻🇳','🇵🇱','🇮🇹','🇯🇵','🇹🇷','🌐']],
-games=[
-['0|Liverpool|Arsenal','0|Manchester City|Chelsea','0|Manchester United|Tottenham','0|Everton|Newcastle','1|Real Madrid|Barcelona','1|Sevilla|Valencia','2|Inter Milan|AC Milan','3|Bayern Munich|Dortmund','4|PSG|Lyon','5|Hà Nội FC|Thể Công Viettel','6|Porto|Juventus'],
-['0|LA Lakers|Boston Celtics','0|Golden State Warriors|Miami Heat','0|Chicago Bulls|Denver Nuggets','1|Olympiacos|Real Madrid','2|Barcelona|Valencia','3|Chiba Jets|Ryukyu','4|Seoul SK|Busan KCC','5|Sydney Kings|Perth Wildcats'],
-['0|VTV Bình Điền Long An|LPBank Ninh Bình','0|Binh chủng Thông tin|Hóa chất Đức Giang','0|Sanest Khánh Hòa|Biên Phòng','1|LUK Lublin|Warta Zawiercie','2|Perugia|Trentino','3|Osaka Bluteon|Suntory Sunbirds','4|VakıfBank|Eczacıbaşı','5|Nhật Bản|Brazil']].map(a=>a.map(x=>x.split('|')))
+const games=[[],[],[]],leagues=[[],[],[]],flags=[[],[],[]]
 let sport=0,day=0,league=-1,filter=0,fav=false,chosen=0,tab=0,fold=new Set(),saved=new Set(JSON.parse(localStorage.getItem('choStars')||'[]'))
-const key=i=>!sport?"football/"+fixtures[i].fixture.id:[sport,date(day).toISOString().slice(0,10),i].join('/'),date=d=>new Date(Math.floor((Date.now()+25200000)/86400000)*86400000+d*86400000),pad=n=>('0'+n).slice(-2),state=i=>!sport?realState(i):day<0?3:day>0?2:[1,1,2,3,1,2,3,2,2,1,2][i],time=i=>!sport?realTime(i):state(i)==1?[["67′","32′","54′","81′"][i%4],i%2?'Q2 04:21':'Q4 06:12',i%2?'Set 2':'Set 4'][sport]:state(i)==3?'KT':pad(12+(i*3+day+10)%11)+':'+(i%2?'30':'00')
-function periods(i){let end=state(i)==3;let p=sport==0?end?[[1,0],[1,1]]:i%4==1?[[0,0]]:i%4==0&&i?[[1,1],[0,0]]:[[1,1],[1,0]]:sport==1?end?[[26,20],[22,27],[30,24],[22,26]]:i%2?[[27,20],[12,14]]:[[24,22],[26,25],[28,22],[8,12]]:end?[[25,21],[23,25],[25,19],[25,22]]:i%2?[[23,25],[16,14]]:[[25,18],[21,25],[25,22],[18,16]];return state(i)==2?[]:p.map(a=>i%3==2?[...a].reverse():a)}
-function score(i){if(!sport){let v=fixtures[i].goals||{};return [Number.isFinite(v.home)?v.home:"–",Number.isFinite(v.away)?v.away:"–"]}let p=periods(i);return [0,1].map(j=>!p.length?'–':p.reduce((n,v,k)=>n+(sport==2?Number((state(i)==3||k<p.length-1)&&v[j]>v[1-j]):v[j]),0))}
-function shirt(name,n=22){let i=games[sport].flat().indexOf(name),c=['#e52641','#d90d2c','#80c9ef','#134dc4','#d82525','#eeeef5','#2455bd','#313648','#f7f7fc','#273679','#dc3546','#eae9ed'][(i-Math.floor(i/3)-1)%12],b=name=='Barcelona'?'#cc204c':name=='Arsenal'?'white':c;return '<svg width="'+n+'" height="'+n+'" viewBox="0 0 40 40"><path fill="'+c+'" stroke="#101d4433" d="M13 3L6 6 1 17l8 4 2-4v20h19V17l2 4 7-4-5-11-7-3Q20 10 13 3Z"/><path fill="'+b+'" d="M12 4L6 6 1 17l8 4 2-5zM28 4l6 2 5 11-7 4-2-5z"/><path fill="#0002" d="M11 12v25h4zM30 12v25h-4z"/><path d="M13 3q7 10 14 0M2 16l7 3m22 0 7-3" fill="none" stroke="#ffc954" stroke-width="2"/><path fill="#fff" stroke="#a68747" d="M22 12h5v4l-2.5 2-2.5-2z"/></svg>'}
+const key=i=>sport+'/'+fixtures[i].fixture.id,date=d=>new Date(Math.floor((Date.now()+25200000)/86400000)*86400000+d*86400000),pad=n=>('0'+n).slice(-2),state=i=>realState(i),time=i=>realTime(i)
+function score(i){let v=fixtures[i].goals||{};return [v.home,v.away].map(n=>Number.isFinite(n)?n:'–')}
+function shirt(name,n=22){if(sport)return svgBall(n);let i=games[sport].flat().indexOf(name),c=['#e52641','#d90d2c','#80c9ef','#134dc4','#d82525','#eeeef5','#2455bd','#313648','#f7f7fc','#273679','#dc3546','#eae9ed'][(i-Math.floor(i/3)-1)%12],b=name=='Barcelona'?'#cc204c':name=='Arsenal'?'white':c;return '<svg width="'+n+'" height="'+n+'" viewBox="0 0 40 40"><path fill="'+c+'" stroke="#101d4433" d="M13 3L6 6 1 17l8 4 2-4v20h19V17l2 4 7-4-5-11-7-3Q20 10 13 3Z"/><path fill="'+b+'" d="M12 4L6 6 1 17l8 4 2-5zM28 4l6 2 5 11-7 4-2-5z"/><path fill="#0002" d="M11 12v25h4zM30 12v25h-4z"/><path d="M13 3q7 10 14 0M2 16l7 3m22 0 7-3" fill="none" stroke="#ffc954" stroke-width="2"/><path fill="#fff" stroke="#a68747" d="M22 12h5v4l-2.5 2-2.5-2z"/></svg>'}
+function svgBall(n){return ball(sport).replaceAll('="21"','="'+n+'"')}
 const btn=(label,fn,on=false,cl='')=>'<button class="'+cl+(on?' on':'')+'" onclick="'+fn+'">'+label+'</button>',norm=x=>x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replaceAll('đ','d'),flag=l=>'<span style="font-size:18px">'+flags[sport][l]+'</span>'
-function reset(s){tab=0;chosen=0;sport=s;if(!s)refresh();league=-1;filter=0;fav=false;fold.clear();$('input').value='';draw()}
+const cache=[[],[],[]],notices=['','',''],busy=[false,false,false],paths=['/api/portal','/api/arena/basketball','/api/arena/volleyball']
+function reset(s){tab=0;chosen=0;sport=s;league=-1;filter=0;fav=false;fold.clear();$('input').value='';$('aside').classList.remove('open');draw();refresh()}
 function toggle(i){let k=key(i);if(saved.has(k))saved.delete(k);else saved.add(k);localStorage.setItem('choStars',JSON.stringify([...saved]));draw()}
-let rows=[],fixtures=[],notice='Đang tải lịch từ SCC…'
+let fixtures=[],notice=''
 function escapeText(v){return String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
 function prepare(){
-$('.top small').textContent='Giờ Việt Nam · '+(sport?'Dữ liệu mẫu':'SCC')
-if(sport)return
+notice=notices[sport]
+$('.top small').textContent='Giờ Việt Nam · '+(busy[sport]?'Đang cập nhật':sports[sport])
+let rows=cache[sport]
 const dateKey=date(day).toISOString().slice(0,10)
 fixtures=rows.filter(f=>new Date(Date.parse(f.fixture.date)+25200000).toISOString().slice(0,10)==dateKey)
 let names=[],keys=[],icons=[]
-games[0]=fixtures.map(f=>{let id=f.league.id;if(!keys.includes(id)){keys.push(id);names.push(escapeText(f.league.name));icons.push('⚽')}return [keys.indexOf(id),escapeText(f.teams.home.name),escapeText(f.teams.away.name)]})
-leagues[0]=names;flags[0]=icons
+games[sport]=fixtures.map(f=>{let id=f.league.id;if(!keys.includes(id)){keys.push(id);names.push(escapeText(f.league.name));icons.push(['⚽','🏀','🏐'][sport])}return [keys.indexOf(id),escapeText(f.teams.home.name),escapeText(f.teams.away.name)]})
+leagues[sport]=names;flags[sport]=icons
 }
 function realState(i){let s=fixtures[i].fixture.status?.short;return ['1H','2H','HT','ET','BT','P','LIVE','INT'].includes(s)?1:['FT','AET','PEN','AWD','WO'].includes(s)?3:2}
-function realTime(i){let f=fixtures[i].fixture,s=f.status||{};return realState(i)==1?(s.short=='HT'?'Nghỉ':s.elapsed?s.elapsed+'′':'LIVE'):realState(i)==3?'KT':s.short=='PST'?'Hoãn':s.short=='CANC'?'Hủy':new Date(f.date).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Ho_Chi_Minh'})}
-async function refresh(){try{let r=await fetch('/api/portal',{cache:'no-store'});if(!r.ok)throw Error();let d=await r.json();if(!Array.isArray(d.response))throw Error();let fresh=d.response.filter(f=>f.fixture&&Number(f.fixture.id)>0&&Number.isFinite(Date.parse(f.fixture.date))&&f.teams?.home&&f.teams.away&&f.league);if(fresh.length||d.state=='ready')rows=fresh;notice=d.state=='ready'?'':rows.length?'Đang hiển thị lịch đã lưu.':'Đang chờ lịch từ SCC.'}catch{notice='SCC tạm gián đoạn. Đang thử lại.'}if(!sport)draw()}
+function realTime(i){let f=fixtures[i].fixture,s=f.status||{};return realState(i)==1?(s.short=='HT'?'Nghỉ':Number.isFinite(s.elapsed)?s.elapsed+'′':'LIVE'):realState(i)==3?'KT':s.short=='PST'?'Hoãn':s.short=='CANC'?'Hủy':new Date(f.date).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Ho_Chi_Minh'})}
+async function refresh(){
+ const s=sport
+ if(busy[s])return
+ busy[s]=true
+ if(!cache[s].length)notices[s]='Đang tải lịch…'
+ draw()
+ try{
+ let r=await fetch(paths[s],{cache:'no-store',signal:AbortSignal.timeout(40000)})
+ if(!r.ok)throw Error()
+ let d=await r.json()
+ if(!Array.isArray(d.response))throw Error()
+ let fresh=d.response.filter(f=>f.fixture?.id&&Number.isFinite(Date.parse(f.fixture.date))&&f.teams?.home&&f.teams.away&&f.league&&(s||Number(f.fixture.id)>0))
+ let id=s===sport?fixtures[chosen]?.fixture.id:null
+ cache[s]=fresh
+ notices[s]=d.state==='ready'?'':d.state==='stale'?'Đang hiển thị dữ liệu gần nhất.':({401:'Chưa xác thực được dữ liệu.',403:'Gói dữ liệu hiện tại chưa hỗ trợ môn này.',429:'Tạm đạt giới hạn cập nhật.'}[d.upstreamStatus]||'Nguồn dữ liệu tạm thời chưa sẵn sàng.')
+ if(s===sport){let label=leagues[s][league];prepare();league=leagues[s].indexOf(label);chosen=fixtures.findIndex(m=>m.fixture.id===id);if(chosen<0)$('aside').classList.remove('open')}
+ }catch{notices[s]=cache[s].length?'Mất kết nối. Đang hiển thị lịch đã lưu.':'Chưa tải được lịch. Hệ thống sẽ tự thử lại.'}
+ finally{busy[s]=false;if(sport===s)draw()}
+}
 function draw(){prepare();
 let g=games[sport],ls=leagues[sport],ids=g.map((_,i)=>i).filter(i=>(league<0||league==g[i][0])&&(!fav||saved.has(key(i)))&&norm(g[i].slice(1).join(' ')+' '+ls[g[i][0]]).includes(norm($('input').value.trim())))
 $('nav').innerHTML=sports.map((n,i)=>btn(ball(i)+n,'reset('+i+')',i==sport)).join('')
@@ -50,17 +62,19 @@ ids=ids.filter(i=>!filter||state(i)==filter)
 if(!ids.includes(chosen))chosen=ids[0]
 ls.forEach((n,l)=>{let a=ids.filter(i=>g[i][0]==l);if(!a.length)return
 html+='<div class="box">'+btn(flag(l)+n+'<span class="push muted">'+a.length+' trận　'+(fold.has(l)?'⌄':'⌃')+'</span>','fold.has('+l+')?fold.delete('+l+'):fold.add('+l+');draw()',false,'league')
-if(!fold.has(l))for(let i of a){let live=state(i)==1,sc=score(i),color=live?'live':'',marked=saved.has(key(i));html+='<div class="line '+(chosen==i?'picked':'')+'">'+btn('<span class="time '+color+'">'+(live?'• ':'')+time(i)+'</span><span class="teams">'+g[i].slice(1).map((n,j)=>'<span class="club">'+shirt(n)+n+'<span class="push '+color+'">'+(sport==2&&live?'<small>'+periods(i).at(-1)[j]+'</small>　':'')+sc[j]+'</span></span>').join('')+'</span><span class="stats">'+svg('M5 20V11M11 20V4M17 20V8',17)+'</span>',!sport?'location.href=\'/?match='+Number(fixtures[i].fixture.id)+'\'':'chosen='+i+';tab=0;draw();document.querySelector(\'aside\').classList.add(\'open\')',false,'match')+btn(star(marked),'toggle('+i+')',false,'star '+(marked?'gold':''))+'</div>'}
+if(!fold.has(l))for(let i of a){let live=state(i)==1,sc=score(i),color=live?'live':'',marked=saved.has(key(i));html+='<div class="line '+(chosen==i?'picked':'')+'">'+btn('<span class="time '+color+'">'+(live?'• ':'')+time(i)+'</span><span class="teams">'+g[i].slice(1).map((n,j)=>'<span class="club">'+shirt(n)+n+'<span class="push '+color+'">'+sc[j]+'</span></span>').join('')+'</span><span class="stats">'+svg('M5 20V11M11 20V4M17 20V8',17)+'</span>',!sport?'location.href=\'/?match='+Number(fixtures[i].fixture.id)+'\'':'chosen='+i+';tab=0;draw();document.querySelector(\'aside\').classList.add(\'open\')',false,'match')+btn(star(marked),'toggle('+i+')',false,'star '+(marked?'gold':''))+'</div>'}
 html+='</div>'})
-$('#list').innerHTML=html+(!sport&&notice?'<div class="box hint">'+notice+'</div>':'')+(ids.length?'':'<div class="box empty">Không có trận phù hợp.<br><br><button style="margin:auto;color:#145dec" onclick="day=0;reset(sport)">Xem tất cả hôm nay</button></div>')
+$('#list').innerHTML=html+(notice?'<div class="box hint">'+notice+'</div>':'')+(ids.length||notice?'':'<div class="box empty">Không có trận phù hợp.<br><br><button style="margin:auto;color:#145dec" onclick="day=0;reset(sport)">Xem tất cả hôm nay</button></div>')
 document.querySelectorAll('.star').forEach(b=>b.setAttribute('aria-label','Yêu thích'))
 detail()}
 const field='<svg class="arena" viewBox="0 0 360 140"><defs><radialGradient id="light"><stop stop-color="#ddfaff"/><stop offset=".25" stop-color="#70bafa" stop-opacity=".6"/><stop offset="1" stop-color="#388aff" stop-opacity="0"/></radialGradient></defs><circle cx="12" cy="60" r="86" fill="url(#light)"/><circle cx="348" cy="60" r="86" fill="url(#light)"/><path d="M0 65Q180 135 360 65V140H0" fill="#0a2249"/>'+Array.from({length:7},(_,i)=>'<path d="M0 '+(65+i*5)+'q180 70 360 0" fill="none" stroke="'+(i?'#82b7ff88':'#fff')+'" stroke-width="'+(i?2:3)+'" stroke-dasharray="'+(i?'1 4 2 6 1 1':'4 2')+'"/>').join('')+'<path fill="#18498a" stroke="#5097c3" d="M0 140l60-27h240l60 27Z"/><path stroke="#8bbcff" opacity=".6" d="M180 113v27M76 114l-18 13H30m254-13 18 13h28" fill="none"/><ellipse cx="180" cy="128" rx="33" ry="8" fill="none" stroke="#8bbcff99"/></svg>'
 function detail(){
-if(!sport){let f=fixtures[chosen],a=$('aside');a.classList.remove('open');a.innerHTML='<div class="box hint"><b>Trung tâm bóng đá</b><a href="/?view=home">Lịch SCC và mô phỏng →</a></div>';if(f){let [l,x,y]=games[0][chosen];a.innerHTML='<div class="box"><div class="hero">'+field+'<small>'+leagues[0][l]+'</small><div class="score"><div>'+shirt(x,50)+'<b>'+x+'</b></div><div class="num">'+score(chosen).join(' : ')+'</div><div>'+shirt(y,50)+'<b>'+y+'</b></div></div>'+realTime(chosen)+'</div><div class="hint"><a href="/?match='+Number(f.fixture.id)+'">Chi tiết trận đấu và thống kê →</a></div></div>'+a.innerHTML}return}
-let i=chosen,a=$('aside');if(i==null){a.innerHTML='';a.classList.remove('open');return}
-let [l,x,y]=games[sport][i],p=periods(i),sc=score(i),live=state(i)==1
-let metrics=[[['Kiểm soát bóng',56,44],['Tổng cú sút',12,8],['Sút trúng đích',5,3],['Phạt góc',6,4],['Thẻ vàng',1,2]],[['Tỷ lệ ném rổ',48,44],['Rebound',31,28],['Kiến tạo',18,14],['Cướp bóng',6,5]],[['Điểm tấn công',38,33],['Chắn bóng',7,5],['Phát bóng ăn điểm',4,3],['Lỗi phát bóng',8,6]]][sport]
-a.innerHTML='<div class="box"><div class="hero">'+field+'<button class="close" aria-label="Đóng" onclick="this.closest(\'aside\').classList.remove(\'open\')">×</button><small>'+leagues[sport][l]+' · '+date(day).toLocaleDateString('vi-VN',{timeZone:'UTC'})+'</small><div class="score"><div>'+shirt(x,51)+'<b>'+x+'</b></div><div class="num">'+(p.length?sc.join(' : '):time(i))+'</div><div>'+shirt(y,51)+'<b>'+y+'</b></div></div><span class="status" style="'+(live?'':'background:#315688')+'">'+(live?'● '+time(i)+(sport==2?' · '+p.at(-1).join('–'):''):p.length?'Kết thúc':'Sắp đấu')+'</span></div><div class="tabs">'+['Thống kê',sport==2?'Từng set':'Từng hiệp','Phong độ'].map((s,j)=>btn(s,'tab='+j+';detail()',tab==j)).join('')+'</div><div class="data">'+(tab==2?[x,y].map((t,j)=>'<p>'+t+'</p><div class="flex">'+(j?'TBBTT':'TTTBT').split('').map(v=>'<b style="padding:8px 11px;color:white;border-radius:7px;background:'+(v=='T'?'#17996e':'#e84458')+'">'+v+'</b>').join('')+'</div>').join('')+'<p class="muted">5 trận gần nhất · T thắng, B bại</p>':!p.length?'<div class="empty">Chưa có số liệu trận đấu.</div>':tab?'<table><tr><th>Đội</th>'+p.map((_,k)=>'<th>'+['H','Q','S'][sport]+(k+1)+'</th>').join('')+'<th>Tổng</th></tr>'+[x,y].map((t,j)=>'<tr><td>'+t+'</td>'+p.map(v=>'<td>'+v[j]+'</td>').join('')+'<td><b>'+sc[j]+'</b></td></tr>').join('')+'</table>':metrics.map(([name,u,v],j)=>{let suffix=!j&&sport!=2?'%':'';return '<div class="measure"><b>'+u+suffix+'</b>'+name+'<b>'+v+suffix+'</b></div><div class="track"><i style="flex:'+u+'"></i><i style="flex:'+v+'"></i></div>'}).join(''))+'</div></div>'}
-$('input').oninput=draw;document.onkeydown=e=>{if(e.key=='Escape')$('aside').classList.remove('open')};draw();refresh();setInterval(()=>{if(!document.hidden&&!sport)refresh()},60000)
+ const f=fixtures[chosen],a=$('aside')
+ a.innerHTML=sport?'':'<div class="box hint"><b>Trung tâm bóng đá</b><a href="/?view=home">Lịch thi đấu và mô phỏng →</a></div>'
+ if(!f){a.classList.remove('open');return}
+ let [n,x,y]=games[sport][chosen],sc=score(chosen),parts=f.periods||[]
+ let more=!sport?'<a href="/?match='+Number(f.fixture.id)+'">Chi tiết trận đấu và thống kê →</a>':parts.length?'<table><tr><th>'+(sport===2?'Set':'Hiệp')+'</th><th>'+x+'</th><th>'+y+'</th></tr>'+parts.map((p,i)=>'<tr><td>'+(i+1)+'</td><td>'+p.home+'</td><td>'+p.away+'</td></tr>').join('')+'</table>':sc.includes('–')?'Chưa có dữ liệu điểm số.':'Chưa có điểm từng '+(sport===2?'set.':'hiệp.')
+ a.innerHTML='<div class="box"><div class="hero">'+field+'<button class="close" aria-label="Đóng" onclick="this.closest(\'aside\').classList.remove(\'open\')">×</button><small>'+leagues[sport][n]+' · '+date(day).toLocaleDateString('vi-VN',{timeZone:'UTC'})+'</small><div class="score"><div>'+shirt(x,46)+'<b>'+x+'</b></div><div class="num">'+sc.join(' : ')+'</div><div>'+shirt(y,46)+'<b>'+y+'</b></div></div><span class="status" style="'+(state(chosen)==1?'':'background:#315688')+'">'+time(chosen)+'</span></div><div class="hint">'+more+'</div></div>'+a.innerHTML
+}
+$('input').oninput=draw;document.onkeydown=e=>{if(e.key=='Escape')$('aside').classList.remove('open')};refresh();setInterval(()=>{if(!document.hidden)refresh()},60000)
 </script></html>
