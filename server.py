@@ -245,7 +245,7 @@ class Handler(SimpleHTTPRequestHandler):
    params=dict(urllib.parse.parse_qsl(u.query));return self.reply(scc_match_part(params.get('fixture',''),'tracking'))
   if not u.path.startswith('/api/'):
    if u.path not in ('/','/index.html'):return self.reply({'error':'Not found'},404)
-   b=Path('portal.html' if u.path=='/' else 'index.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
+   b=Path('index.html' if u.path=='/index.html' else ('portal.html' if set(urllib.parse.parse_qs(u.query)) & {'view','league','match','search','day','date','team','fixture'} else 'arena.html')).read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
   ep=u.path[5:];params=dict(urllib.parse.parse_qsl(u.query));allowed=RULES.get(ep)
   if len(u.query)>180 or ep not in {'fixtures','fixtures/statistics','fixtures/events','fixtures/lineups','fixtures/players','fixtures/headtohead','standings','teams','teams/statistics','players','players/squads','players/topscorers','players/topassists','players/topyellowcards','players/topredcards','injuries','predictions','odds','coachs','transfers'}:return self.reply({'error':'Endpoint không khả dụng'},400)
   for k,v in params.items():
