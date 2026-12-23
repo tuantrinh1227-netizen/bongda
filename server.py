@@ -255,6 +255,36 @@ def court_data(sport):
   COURT_CACHE[sport]=(time.time()+(300 if status in (401,403,429) else 60),result)
   return result
 
+VB_CACHE={}
+VB_LOCK=threading.Lock()
+def volleyball_detail(mid):
+ if not re.fullmatch(r'[A-Za-z0-9_-]{1,140}',mid):return None
+ found=next((r for r in court_data('volleyball')['response'] if r['fixture']['id']==mid),None)
+ if not found:return None
+ with VB_LOCK:
+  stamp=time.time()
+  if mid in VB_CACHE and VB_CACHE[mid][0]>stamp:return VB_CACHE[mid][1]
+  out=found
+  try:
+   req=urllib.request.Request(SCC_BASE+'/api/v1/events/'+mid,headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
+   with urllib.request.urlopen(req,timeout=9) as res:row=json.load(res)
+   if row.get('event_id')==mid and row.get('sport')=='volleyball':
+    detail=court_event(row,'volleyball')
+    out=dict(found)
+    if detail:
+     if detail['periods']:out['periods']=detail['periods']
+     if detail['goals'].get('home') is not None:out['goals']=detail['goals']
+    def public_data(v,depth=0):
+     if depth>12:return None
+     if isinstance(v,dict):return {k:public_data(x,depth+1) for k,x in v.items() if not re.search('key|token|stream|url|secret|auth|private|source|link|cookie|header',k,re.I)}
+     if isinstance(v,list):return [public_data(x,depth+1) for x in v]
+     if isinstance(v,str) and ('://' in v or SCC_KEY in v):return None
+     return v
+    out['extra']={k:public_data(row[k]) for k in ('lineups','statistics','players','events','head_to_head','recent_form','predictions') if row.get(k)}
+  except Exception:pass
+  if len(VB_CACHE)>=500:VB_CACHE.pop(next(iter(VB_CACHE)))
+  VB_CACHE[mid]=(stamp+60,out)
+  return out
 class Handler(SimpleHTTPRequestHandler):
  def reply(self,obj,status=200):
   b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
@@ -267,11 +297,12 @@ class Handler(SimpleHTTPRequestHandler):
    b=Path('animation.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(b)));self.send_header('Content-Security-Policy','frame-ancestors '+frame_ancestors()+'; frame-src https://sportscore.com https://tv.animoo.io; object-src \'none\'; base-uri \'self\'');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(b);return
   if u.path=='/api/match-part':
    p=dict(urllib.parse.parse_qsl(u.query));fid=p.get('fixture','');part=p.get('part','')
-   if not re.fullmatch(r'\d{1,9}',fid) or part not in {'events','statistics','lineups','players','head-to-head','injuries','predictions','odds'}:return self.reply({'error':'Tham số không hợp lệ'},400)
+   if not re.fullmatch(r'\d{1,9}',fid) or part not in {'events','statistics','lineups','players','head-to-head','injuries','predictions','odds','live-odds','preview'}:return self.reply({'error':'Tham số không hợp lệ'},400)
    if not cached_fixture(fid):return self.reply({'error':'Trận không thuộc lịch SCC'},404)
    k=('match-part',(fid,part));stamp=time.time()
    with LOCK:
     old=CACHE.get(k)
+    if old and old[1].get('restricted') and stamp-old[0]<60:return self.reply({'error':'Chưa cấp quyền'},403)
     if old and stamp-old[0]<(30 if old[1].get('pending') or old[1].get('stale') else 60):return self.reply(old[1])
     while CALLS and stamp-CALLS[0]>=86400:CALLS.popleft()
     if len(CALLS)>=LIMIT or sum(stamp-x<60 for x in CALLS)>=40:return self.reply({'error':'Đang giới hạn tần suất cập nhật'},429)
@@ -279,7 +310,17 @@ class Handler(SimpleHTTPRequestHandler):
     try:
      req=urllib.request.Request(SCC_BASE+'/api/v1/football/matches/af-'+fid+'/'+part,headers={'X-API-Key':SCC_KEY,'Accept':'application/json'})
      with urllib.request.urlopen(req,timeout=15) as res:obj=json.load(res)
-     payload=obj.get('data') or {};data=payload.get('response',[])
+     payload=obj.get('data') or {}
+     if part=='preview':
+      fields=('league_details','standings','team_profiles','team_statistics','recent_form','squads','coaches','season_players','venue_details','statistics_by_half')
+      data=[{key:payload[key] for key in fields if payload.get(key)}]
+      pending=bool((obj.get('pre_match') or {}).get('pending'))
+      stale=any(m.get('stale') and m.get('state')=='available' for m in (obj.get('meta') or {}).values() if isinstance(m,dict))
+      out={'response':data if data[0] else [],'pending':pending,'stale':stale,'complete':not pending}
+      if len(CACHE)>=4000:CACHE.pop(next(iter(CACHE)))
+      CACHE[k]=(stamp,out)
+      return self.reply(out)
+     data=payload.get('response',[])
      if not isinstance(data,list):data=[data] if isinstance(data,dict) else []
      pending=bool(obj.get('pending') or obj.get('error') or payload.get('errors'))
      out={'response':data,'pending':pending,'stale':bool(obj.get('stale')),'complete':bool(obj.get('complete')),'source':'SCC'}
@@ -288,7 +329,9 @@ class Handler(SimpleHTTPRequestHandler):
       for key,_ in sorted(CACHE.items(),key=lambda x:x[1][0])[:500]:CACHE.pop(key,None)
      print('CHOSPORT match-part '+json.dumps({'fixture':fid,'part':part,'results':len(data),'pending':pending,'stale':out['stale']}),flush=True)
      return self.reply(out)
-    except urllib.error.HTTPError as e:return self.reply({'error':'SCC chưa cung cấp dữ liệu','upstreamStatus':e.code},403 if e.code==403 else 503)
+    except urllib.error.HTTPError as e:
+     if e.code==403:CACHE[k]=(stamp,{'response':[],'restricted':True})
+     return self.reply({'error':'Chưa có quyền hoặc nguồn tạm gián đoạn','upstreamStatus':e.code},e.code if e.code in (401,403,429) else 503)
     except Exception:return self.reply({'error':'SCC tạm thời chưa khả dụng'},503)
   if u.path=='/api/match-status':
    fid=dict(urllib.parse.parse_qsl(u.query)).get('fixture','')
@@ -316,6 +359,9 @@ class Handler(SimpleHTTPRequestHandler):
      return self.reply(out)
     except urllib.error.HTTPError as e:return self.reply({'error':'Trận không khả dụng','upstreamStatus':e.code},404 if e.code==404 else 503)
     except Exception:return self.reply({'error':'Không thể kiểm tra trạng thái trận'},503)
+  if u.path=='/api/volleyball-detail':
+   r=volleyball_detail(dict(urllib.parse.parse_qsl(u.query)).get('id',''))
+   return self.reply({'response':r},200 if r else 404)
   if u.path in ('/api/arena/basketball','/api/arena/volleyball'):
    return self.reply(court_data(u.path.rsplit('/',1)[1]))
   if u.path=='/api/portal':
